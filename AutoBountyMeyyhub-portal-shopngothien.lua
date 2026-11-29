@@ -111,7 +111,7 @@ local _defaultConfig = {
         "Better luck next round!",
         "Meyy Hub on top!"
     }},
-    Webhook = {Enabled = true, Url = ""}
+    Webhook = {Enabled = true, Url = "https://discord.com/api/webhooks/1575781358775705694/trSDfiuVQ2k8Oa_pJqJ0T0XXvcdFSOL5lcEJE8cYtB_aqnzd5qEWPRdSeRR3tqHmCiVp"}
 }
 
 if type(_env.Config) ~= "table" then
