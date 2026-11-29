@@ -100,7 +100,7 @@ local _defaultConfig = {
     },
     HideUI = true,
     ["avoid account"] = {},
-    Message = {Enabled = true, Delay = 30, PriorityList = {
+    Message = {Enabled = false, Delay = 30, PriorityList = {
         "Meyy Hub Best Auto Bounty",
         "Better luck next round!",
         "Meyy Hub on top!"
