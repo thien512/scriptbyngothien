@@ -28,7 +28,7 @@ end
 local _defaultConfig = {
     ["Select Sea"] = _defaultSea,
     mode = "method1",
-    BlackScreen = true,
+    BlackScreen = false,
     BoostFps = false,
     FastAttack = false,
     BypassTween = true,
@@ -104,7 +104,7 @@ local _defaultConfig = {
     },
     HideUI = true,
     BoostFps = false,
-    BlackScreen = true,
+    BlackScreen = false,
     ["avoid account"] = {},
     Message = {Enabled = false, Delay = 30, PriorityList = {
         "Meyy Hub Best Auto Bounty",
