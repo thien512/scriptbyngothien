@@ -1700,13 +1700,16 @@ end)
                         end
                     end
                     
-                    if getgenv().Config["ModeGhost"] then
+                    -- ModeGhost chỉ thêm skill Fruit V khi Fruit và Fruit.V đều được bật.
+                    if getgenv().Config["ModeGhost"] == true
+                        and type(getgenv().Config["Fruit"]) == "table"
+                        and getgenv().Config["Fruit"].Enable == true
+                        and type(getgenv().Config["Fruit"]["V"]) == "table"
+                        and getgenv().Config["Fruit"]["V"].Enable == true then
+
                         hasSkillEnabled = true
-                        local vData = {["HoldTime"] = 0, ["Count"] = 10, ["CountInterval"] = 0.005, ["DelayChange"] = 0.2}
-                        if getgenv().Config["Fruit"] and type(getgenv().Config["Fruit"]["V"]) == "table" then
-                            vData = getgenv().Config["Fruit"]["V"]
-                        end
-                        
+                        local vData = getgenv().Config["Fruit"]["V"]
+
                         table.insert(queue, {
                             Type = "Fruit",
                             Key = "V",
