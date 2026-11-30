@@ -28,7 +28,7 @@ end
 local _defaultConfig = {
     ["Select Sea"] = _defaultSea,
     mode = "method1",
-    BlackScreen = true,
+    BlackScreen = false,
     BoostFps = false,
     FastAttack = true,
     BypassTween = true,
