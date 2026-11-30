@@ -28,9 +28,9 @@ end
 local _defaultConfig = {
     ["Select Sea"] = _defaultSea,
     mode = "method1",
-    BlackScreen = true,
+    BlackScreen = false,
     BoostFps = false,
-    FastAttack = false,
+    FastAttack = true,
     BypassTween = true,
     AutoShoot = true,
     ["Auto Enable V3"] = true,
@@ -74,7 +74,7 @@ local _defaultConfig = {
     yHightDistance = 0,
     SkyHopHeight = 2000,
     SafeCoolDown = {Enabled = true, HightDistance = 500},
-    FastAttack = false,
+    FastAttack = true,
     transform = false,
     FruitM1 = true,
     FruitInstantKill = false,
@@ -104,7 +104,7 @@ local _defaultConfig = {
     },
     HideUI = true,
     BoostFps = false,
-    BlackScreen = true,
+    BlackScreen = false,
     ["avoid account"] = {},
     Message = {Enabled = false, Delay = 30, PriorityList = {
         "Meyy Hub Best Auto Bounty",
@@ -1700,17 +1700,16 @@ end)
                         end
                     end
                     
+                    -- ModeGhost chỉ thêm skill Fruit V khi Fruit và Fruit.V đều được bật.
                     if getgenv().Config["ModeGhost"] == true
                         and type(getgenv().Config["Fruit"]) == "table"
                         and getgenv().Config["Fruit"].Enable == true
                         and type(getgenv().Config["Fruit"]["V"]) == "table"
                         and getgenv().Config["Fruit"]["V"].Enable == true then
+
                         hasSkillEnabled = true
-                        local vData = {["HoldTime"] = 0, ["Count"] = 10, ["CountInterval"] = 0.005, ["DelayChange"] = 0.2}
-                        if getgenv().Config["Fruit"] and type(getgenv().Config["Fruit"]["V"]) == "table" then
-                            vData = getgenv().Config["Fruit"]["V"]
-                        end
-                        
+                        local vData = getgenv().Config["Fruit"]["V"]
+
                         table.insert(queue, {
                             Type = "Fruit",
                             Key = "V",
@@ -3512,15 +3511,7 @@ local avoidV4Cfg = getgenv().Config and getgenv().Config["avoidPlayerV4"]
     end
     if not p.Character or not p.Character:FindFirstChild("HumanoidRootPart") then return false end
     
-    local blacklistUntil = Blacklist[p.Name]
-    if blacklistUntil then
-        if type(blacklistUntil) == "number" then
-            if tick() < blacklistUntil then return false end
-            Blacklist[p.Name] = nil -- Het thoi gian nghi, cho phep thu lai muc tieu.
-        else
-            return false -- Cac muc blacklist thu cong van duoc giu nguyen.
-        end
-    end
+    if Blacklist[p.Name] then return false end 
 
     
     local hum = p.Character:FindFirstChild("Humanoid")
@@ -3945,78 +3936,11 @@ local function startRandom()
     stopAll() 
     running = true
 
-    -- Smart Target Timeout: tranh bam theo mot muc tieu qua lau.
-    -- Co tien trien khi HP giam, UI ghi nhan sat thuong, hoac khoang cach rut ngan ro ret.
-    local TARGET_APPROACH_TIMEOUT = 60
-    local TARGET_NO_DAMAGE_TIMEOUT = 45
-    local TARGET_MAX_TIME = 120
-    local TARGET_REVISIT_DELAY = 90
-    local targetWatch = nil
-
-    local function updateTargetWatch(target, hum, distance, uiDamage)
-        if not target then return false end
-        local now = tick()
-        if not targetWatch or targetWatch.name ~= target.Name then
-            targetWatch = {
-                name = target.Name,
-                startedAt = now,
-                lastProgressAt = now,
-                lastHealth = hum and hum.Health or 0,
-                lastUiDamage = uiDamage or 0,
-                bestDistance = distance or math.huge
-            }
-            return false
-        end
-
-        local watch = targetWatch
-        local health = hum and hum.Health or watch.lastHealth
-        local healthDropped = watch.lastHealth > 0 and health < watch.lastHealth
-        local uiDamaged = (uiDamage or 0) > 0 and uiDamage ~= watch.lastUiDamage
-        local distanceImproved = distance and distance < (watch.bestDistance - 15)
-
-        if healthDropped or uiDamaged or distanceImproved then
-            watch.lastProgressAt = now
-        end
-        if distance and distance < watch.bestDistance then
-            watch.bestDistance = distance
-        end
-        watch.lastHealth = health
-        watch.lastUiDamage = uiDamage or 0
-
-        local elapsed = now - watch.startedAt
-        local idle = now - watch.lastProgressAt
-        local timeoutReason
-        if elapsed >= TARGET_MAX_TIME then
-            timeoutReason = "max target time"
-        elseif distance and distance >= 100 and idle >= TARGET_APPROACH_TIMEOUT then
-            timeoutReason = "approach timeout"
-        elseif distance and distance < 100 and idle >= TARGET_NO_DAMAGE_TIMEOUT then
-            timeoutReason = "no damage/progress timeout"
-        end
-
-        if timeoutReason then
-            local singleCfg = getgenv().Config and getgenv().Config["SinglePlayer"]
-            if singleCfg and singleCfg.Enabled then
-                -- Khong tu y doi muc tieu khi nguoi dung dang khoa SinglePlayer.
-                watch.startedAt = now
-                watch.lastProgressAt = now
-                watch.bestDistance = distance or math.huge
-                return false
-            end
-            Blacklist[target.Name] = now + TARGET_REVISIT_DELAY
-            notify("Smart Target", target.Name .. " skipped: " .. timeoutReason, 3)
-            targetWatch = nil
-            pickNewTarget(timeoutReason)
-            return true
-        end
-        return false
-    end
-
     if getgenv().Config and getgenv().Config.mode == "method1" then
         pickNewTarget("start")
-
-        local method1LastUiDamage = 0
-        local method1TargetName = nil
+        local nearStartTime = tick()
+        local approachStartTime = tick()
+        local lastUiDamage = 0
 
         followThread = task.spawn(function()
             while running do
@@ -4031,39 +3955,66 @@ local function startRandom()
                 local myHrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
                 
                 local currentUiDamage = CheckDamageFromUI()
-                if method1TargetName ~= currentTarget.Name then
-                    method1TargetName = currentTarget.Name
-                    method1LastUiDamage = currentUiDamage
-                    lastTargetHealth = 0
-                end
+                
+---------
+                    if hum then
+                        local currentHp = hum.Health
+                        local isHealthDropped = (lastTargetHealth > 0 and currentHp < lastTargetHealth)
+                        local isUiDamaged = (currentUiDamage > 0 and currentUiDamage ~= lastUiDamage)
 
-                if hum then
-                    local currentHp = hum.Health
-                    local isHealthDropped = (lastTargetHealth > 0 and currentHp < lastTargetHealth)
-                    local isUiDamaged = (currentUiDamage > 0 and currentUiDamage ~= method1LastUiDamage)
-                    if isHealthDropped or isUiDamaged then
+                     if isHealthDropped and isUiDamaged then
+                        nearStartTime = tick()
+                        approachStartTime = tick()
                         lastDamageTime = tick()
                         _G.cantsafezone = true
                         getgenv().LastValidDamageTick = tick()
                     end
                     lastTargetHealth = currentHp
+                    lastUiDamage = currentUiDamage
                 end
-                method1LastUiDamage = currentUiDamage
-
+                
                 if _G.cantsafezone and getgenv().LastValidDamageTick then
                     if tick() - getgenv().LastValidDamageTick >= 30 then
                         _G.cantsafezone = false
                     end
                 end
+---------
 
+---------
                 if myHrp and targetHrp then
                     local myPos = myHrp.Position
                     local tarPos = targetHrp.Position
                     local distZX = (Vector3.new(myPos.X, 0, myPos.Z) - Vector3.new(tarPos.X, 0, tarPos.Z)).Magnitude
-                    if updateTargetWatch(currentTarget, hum, distZX, currentUiDamage) then
-                        task.wait(0.1)
+
+                    if distZX < 100 then
+                        approachStartTime = tick()
+                        local remainNear = math.max(0, math.floor(240 - (tick() - nearStartTime)))
+                        notify("Target Timeout", "Near: " .. tostring(remainNear) .. "s | " .. currentTarget.Name, 2)
+                        
+                        if tick() - nearStartTime >= 240 then
+                            if currentTarget then
+                                Blacklist[currentTarget.Name] = true
+                            end
+                            nearStartTime = tick()
+                            approachStartTime = tick()
+                            pickNewTarget("240s timeout near target")
+                        end
+                    else
+                        nearStartTime = tick()
+                        local remainApproach = math.max(0, math.floor(600 - (tick() - approachStartTime)))
+                        notify("Target Timeout", "Approach: " .. tostring(remainApproach) .. "s | " .. currentTarget.Name, 2)
+                        
+                        if tick() - approachStartTime >= 600 then
+                            if currentTarget then
+                                Blacklist[currentTarget.Name] = true
+                            end
+                            nearStartTime = tick()
+                            approachStartTime = tick()
+                            pickNewTarget("600s approach timeout (distance >= 100)")
+                        end
                     end
                 end
+---------
             end
         end)
     else
@@ -4073,6 +4024,7 @@ local function startRandom()
             pickNewTarget("start")
             
             local lastUiDamage = 0
+            local switchStartTime = tick()
 
             while running do
                 task.wait(0.1) 
@@ -4096,16 +4048,18 @@ local function startRandom()
                     local currentHp = hum.Health
                     if (lastTargetHealth > 0 and currentHp < lastTargetHealth) or (currentUiDamage > 0 and currentUiDamage ~= lastUiDamage) then
                         lastDamageTime = tick()
+                        switchStartTime = tick()
                     end
                     lastTargetHealth = currentHp
                     lastUiDamage = currentUiDamage
                 end
 
-                local myHrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                local targetHrp = currentTarget.Character and currentTarget.Character:FindFirstChild("HumanoidRootPart")
-                if myHrp and targetHrp then
-                    local distance = (myHrp.Position - targetHrp.Position).Magnitude
-                    updateTargetWatch(currentTarget, hum, distance, currentUiDamage)
+                if tick() - switchStartTime >= CONFIG.SwitchDelay then 
+                    if currentTarget then
+                        Whitelist[currentTarget.Name] = nil
+                    end
+                    switchStartTime = tick()
+                    pickNewTarget("8s timeout & blacklist") 
                 end
             end
         end)
