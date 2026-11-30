@@ -64,7 +64,7 @@ local _defaultConfig = {
         V = {Enable = false, HoldTime = 0, DelayChange = 0, Priority = 11, Count = 10, CountInterval = 0.005},
         F = {Enable = false, HoldTime = 0, DelayChange = 0, Priority = 12, Count = 20, CountInterval = 0.005}
     },
-    UsePortalTP = false,
+    UsePortalTP = true,
     GravityTP = false,
     ["Hop API"] = true,
     EquipItem = "Pilot Helmet",
@@ -81,7 +81,7 @@ local _defaultConfig = {
     ModeGhost = true,
     GunAim = true,
     AutoShoot = true,
-    PredictionAim = false,
+    PredictionAim = true,
     SpinLock = "Body",
     SoruDame = true,
     autoEnableV3 = true,
@@ -93,8 +93,8 @@ local _defaultConfig = {
     HopRegion = "singapore",
     ["Bounty Find"] = "30000000",
     HopServerLowPing = {Enabled = true, PingMs = 250},
-    avoidPlayerV4 = {Enabled = false, TransformRace = {"Skypiea", "Shark", "Cyborg", "Draco"}},
-    avoidRace = {Enabled = false, Race = {"Shark"}},
+    avoidPlayerV4 = {Enabled = true, TransformRace = {"Skypiea", "Shark", "Cyborg", "Draco"}},
+    avoidRace = {Enabled = true, Race = {"Shark"}},
     SinglePlayer = {Enabled = false, TargetName = ""},
     SkipIfUse = {
         ["Kitsune-Kitsune"] = true,
