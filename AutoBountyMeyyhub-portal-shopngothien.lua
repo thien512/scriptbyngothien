@@ -100,7 +100,7 @@ local _defaultConfig = {
         ["Kitsune-Kitsune"] = true,
         ["Buddha-Buddha"] = true,
         ["Yeti-Yeti"] = true,
-        ["Gas-Gas"] = true
+        ["Portal-Portal"] = true
     },
     HideUI = true,
     BoostFps = false,
