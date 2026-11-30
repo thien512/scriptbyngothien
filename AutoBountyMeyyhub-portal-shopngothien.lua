@@ -28,11 +28,11 @@ end
 local _defaultConfig = {
     ["Select Sea"] = _defaultSea,
     mode = "method1",
-    BlackScreen = false,
+    BlackScreen = true,
     BoostFps = false,
     FastAttack = true,
     BypassTween = true,
-    AutoShoot = false,
+    AutoShoot = true,
     ["Auto Enable V3"] = true,
     ["Custom Health"] = false,
     Health = 30,
