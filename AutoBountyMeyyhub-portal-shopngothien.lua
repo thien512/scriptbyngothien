@@ -104,7 +104,7 @@ local _defaultConfig = {
     },
     HideUI = true,
     BoostFps = false,
-    BlackScreen = true,
+    BlackScreen = false,
     ["avoid account"] = {},
     Message = {Enabled = false, Delay = 30, PriorityList = {
         "Meyy Hub Best Auto Bounty",
