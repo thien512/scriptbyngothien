@@ -1,0 +1,247 @@
+-- Man hinh den (LocalScript)
+-- Tat ve 3D va phu nen den de tiet kiem GPU/CPU khi treo may (AFK, kaitun).
+-- Co nut nho "Den: ON/OFF" de bat/tat (keo bang o "::"). Bang nut cua cac script khac
+-- (DisplayOrder 100) van hien tren nen den.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+local LocalPlayer = Players.LocalPlayer
+
+local CONFIG = {
+	StartEnabled = true,   -- true = den man hinh ngay khi execute
+	FpsCap = nil,          -- vi du 20 de giam them tai may; nil = khong doi. Dat thap qua co the lam script farm lag
+	ShowClock = true,      -- hien thoi gian da chay tren nen den
+}
+
+------------------------------------------------------------
+-- Chay lai script se tu tat ban cu (tranh bi nhan doi)
+------------------------------------------------------------
+
+local runId = tostring(os.clock()) .. "-" .. tostring(math.random(1, 1000000))
+LocalPlayer:SetAttribute("BlackScreenRun", runId)
+
+local function isCurrent()
+	return LocalPlayer:GetAttribute("BlackScreenRun") == runId
+end
+
+local connections = {}
+
+local function connect(signal, callback)
+	table.insert(connections, signal:Connect(callback))
+end
+
+------------------------------------------------------------
+-- Trang thai va giao dien
+------------------------------------------------------------
+
+local ON_COLOR = Color3.fromRGB(46, 150, 80)
+local OFF_COLOR = Color3.fromRGB(70, 70, 82)
+
+local blackEnabled = CONFIG.StartEnabled
+local startTime = os.clock()
+
+local overlayGui, overlay, clockLabel, toggleGui, toggleButton
+
+local function addCorner(instance, radius)
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, radius)
+	corner.Parent = instance
+end
+
+local function buildGui()
+	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+	local oldOverlay = playerGui:FindFirstChild("BlackScreenOverlay")
+	if oldOverlay then
+		oldOverlay:Destroy()
+	end
+	local oldToggle = playerGui:FindFirstChild("BlackScreenToggle")
+	if oldToggle then
+		oldToggle:Destroy()
+	end
+
+	-- Nen den, nam duoi bang nut cua cac script khac
+	overlayGui = Instance.new("ScreenGui")
+	overlayGui.Name = "BlackScreenOverlay"
+	overlayGui.ResetOnSpawn = false
+	overlayGui.IgnoreGuiInset = true
+	overlayGui.DisplayOrder = 50
+	overlayGui.Parent = playerGui
+
+	overlay = Instance.new("Frame")
+	overlay.Size = UDim2.fromScale(1, 1)
+	overlay.BackgroundColor3 = Color3.new(0, 0, 0)
+	overlay.BorderSizePixel = 0
+	overlay.Active = true -- chan cham nham vao game ben duoi
+	overlay.Parent = overlayGui
+
+	if CONFIG.ShowClock then
+		clockLabel = Instance.new("TextLabel")
+		clockLabel.AnchorPoint = Vector2.new(0.5, 0.5)
+		clockLabel.Position = UDim2.fromScale(0.5, 0.5)
+		clockLabel.Size = UDim2.fromOffset(240, 60)
+		clockLabel.BackgroundTransparency = 1
+		clockLabel.Font = Enum.Font.Gotham
+		clockLabel.TextSize = 16
+		clockLabel.TextColor3 = Color3.fromRGB(90, 90, 100)
+		clockLabel.Text = ""
+		clockLabel.Parent = overlay
+	end
+
+	-- Nut bat/tat nam tren cung
+	toggleGui = Instance.new("ScreenGui")
+	toggleGui.Name = "BlackScreenToggle"
+	toggleGui.ResetOnSpawn = false
+	toggleGui.DisplayOrder = 200
+	toggleGui.Parent = playerGui
+
+	local box = Instance.new("Frame")
+	box.Size = UDim2.fromOffset(96, 30)
+	box.Position = UDim2.new(0, 8, 0, 110)
+	box.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+	box.BorderSizePixel = 0
+	box.Parent = toggleGui
+	addCorner(box, 6)
+
+	local handle = Instance.new("TextLabel")
+	handle.Size = UDim2.fromOffset(20, 30)
+	handle.BackgroundTransparency = 1
+	handle.Font = Enum.Font.GothamBold
+	handle.TextSize = 14
+	handle.TextColor3 = Color3.fromRGB(200, 200, 210)
+	handle.Text = "::"
+	handle.Active = true
+	handle.Parent = box
+
+	toggleButton = Instance.new("TextButton")
+	toggleButton.Size = UDim2.fromOffset(74, 30)
+	toggleButton.Position = UDim2.fromOffset(22, 0)
+	toggleButton.BackgroundColor3 = OFF_COLOR
+	toggleButton.BorderSizePixel = 0
+	toggleButton.Font = Enum.Font.GothamBold
+	toggleButton.TextSize = 13
+	toggleButton.TextColor3 = Color3.new(1, 1, 1)
+	toggleButton.Parent = box
+	addCorner(toggleButton, 6)
+
+	-- keo nut bang o "::"
+	local dragging = false
+	local dragStart = Vector3.zero
+	local startPos = box.Position
+
+	connect(handle.InputBegan, function(input)
+		local inputType = input.UserInputType
+		if inputType == Enum.UserInputType.MouseButton1 or inputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = box.Position
+		end
+	end)
+
+	connect(UserInputService.InputChanged, function(input)
+		local inputType = input.UserInputType
+		if dragging and (inputType == Enum.UserInputType.MouseMovement or inputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			box.Position = UDim2.new(
+				startPos.X.Scale, startPos.X.Offset + delta.X,
+				startPos.Y.Scale, startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	connect(UserInputService.InputEnded, function(input)
+		local inputType = input.UserInputType
+		if inputType == Enum.UserInputType.MouseButton1 or inputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+end
+
+local guiOk, guiErr = pcall(buildGui)
+if not guiOk then
+	warn("[BlackScreen] Khong tao duoc giao dien:", guiErr)
+end
+
+------------------------------------------------------------
+-- Bat/tat man hinh den
+------------------------------------------------------------
+
+local function applyState()
+	-- Tat/bat ve 3D (neu executor chan ham nay thi van con nen den phu len)
+	pcall(function()
+		RunService:Set3dRenderingEnabled(not blackEnabled)
+	end)
+
+	if overlay then
+		overlay.Visible = blackEnabled
+	end
+	if toggleButton then
+		toggleButton.Text = blackEnabled and "Den: ON" or "Den: OFF"
+		toggleButton.BackgroundColor3 = blackEnabled and ON_COLOR or OFF_COLOR
+	end
+end
+
+if toggleButton then
+	connect(toggleButton.Activated, function()
+		blackEnabled = not blackEnabled
+		applyState()
+	end)
+end
+
+-- Gioi han FPS (tuy chon, chi co tac dung neu executor ho tro setfpscap)
+if CONFIG.FpsCap then
+	local setCap = setfpscap or set_fps_cap
+	if setCap then
+		pcall(setCap, CONFIG.FpsCap)
+	end
+end
+
+-- Dong ho tren nen den
+task.spawn(function()
+	while isCurrent() do
+		if clockLabel then
+			local elapsed = math.floor(os.clock() - startTime)
+			clockLabel.Text = string.format(
+				"Man hinh den\n%02d:%02d:%02d",
+				math.floor(elapsed / 3600),
+				math.floor((elapsed % 3600) / 60),
+				elapsed % 60
+			)
+		end
+		task.wait(1)
+	end
+end)
+
+------------------------------------------------------------
+-- Don dep khi co ban chay moi thay the (khong dong vao che do ve 3D, ban moi se tu dat)
+------------------------------------------------------------
+
+local function shutdown()
+	for _, connection in ipairs(connections) do
+		connection:Disconnect()
+	end
+	connections = {}
+
+	if overlayGui then
+		overlayGui:Destroy()
+	end
+	if toggleGui then
+		toggleGui:Destroy()
+	end
+end
+
+task.spawn(function()
+	while isCurrent() do
+		task.wait(0.25)
+	end
+	shutdown()
+end)
+
+applyState()
+print("[BlackScreen] Da chay. Man hinh den:", blackEnabled)
