@@ -1,0 +1,431 @@
+--========================================
+-- MAP TRONG VÒNG TRÒN, NGOÀI LÀ HƯ KHÔNG - V11 (GỘP)
+-- Gồm: ẩn part theo ô lưới + sương đen động + bỏ bầu trời
+--      + ẩn nước + ẩn hiệu ứng/skill + ẩn vật di chuyển ở xa
+-- Chỉ ẩn phía client, không đổi Parent nên va chạm vẫn còn
+--========================================
+
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local Player = Players.LocalPlayer
+local Terrain = Workspace.Terrain
+
+--========== CONFIG ==========
+local SHOW_RADIUS      = 25     -- trong vòng này thì hiện
+local HIDE_RADIUS      = 35     -- ra ngoài vòng này thì ẩn (phải > SHOW)
+local FOG_SOFT         = 8      -- độ mờ dần ở rìa sương (stud)
+local CELL_SIZE        = 16
+local SMALL_PART       = 24     -- part lớn hơn mức này tính theo bề mặt
+local MOVE_THRESHOLD   = 4
+local BUDGET           = 0.002  -- giây/frame dành cho script
+local MAX_ZOOM         = 45     -- giới hạn zoom camera (nil = không giới hạn)
+local FAR_CHECK        = 0.25   -- giây giữa mỗi lần kiểm tra vật di chuyển ở xa
+
+local MY_SKILL_VISIBLE = true   -- true = vẫn thấy skill/hiệu ứng của chính mình
+local HIDE_WATER       = true   -- ẩn nước Terrain (cả trong vòng)
+local MUTE_OTHERS      = true   -- tắt âm thanh của người/vật khác
+local DISABLE_POST_FX  = true   -- tắt Bloom, ColorCorrection... (hết quầng sáng chân trời)
+
+--========== DỮ LIỆU ==========
+local EFFECT_CLASSES = {
+    ParticleEmitter = true, Trail = true, Beam = true, Smoke = true,
+    Fire = true, Sparkles = true, PointLight = true, SpotLight = true,
+    SurfaceLight = true, Highlight = true,
+}
+
+local Cells, Visible = {}, {}
+local WorkQueue, WorkHead = {}, 1
+local RegQueue, RegHead = {}, 1
+local BigList, BigIndex = {}, 1
+
+--========== HÀM PHỤ ==========
+-- Trả về (model, player) nếu obj nằm trong 1 nhân vật/NPC có Humanoid
+local function CharacterInfo(obj)
+    local m = obj.Parent
+    while m and m ~= Workspace do
+        if m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") then
+            return m, Players:GetPlayerFromCharacter(m)
+        end
+        m = m.Parent
+    end
+    return nil, nil
+end
+
+local function IsMine(obj)
+    local char = Player.Character
+    if char and obj:IsDescendantOf(char) then return true end
+    local m = obj
+    while m and m ~= Workspace do
+        if m.Name == Player.Name then return true end
+        m = m.Parent
+    end
+    return false
+end
+
+local function SurfaceDistance(part, pos)
+    local lp = part.CFrame:PointToObjectSpace(pos)
+    local h = part.Size / 2
+    local c = Vector3.new(
+        math.clamp(lp.X, -h.X, h.X),
+        math.clamp(lp.Y, -h.Y, h.Y),
+        math.clamp(lp.Z, -h.Z, h.Z)
+    )
+    return (part.CFrame:PointToWorldSpace(c) - pos).Magnitude
+end
+
+local function CellKey(cx, cy, cz)
+    return ((cx + 2048) * 4096 + (cy + 2048)) * 4096 + (cz + 2048)
+end
+
+local function CellDistance(cell, pos)
+    local c = Vector3.new(
+        math.clamp(pos.X, cell.min.X, cell.max.X),
+        math.clamp(pos.Y, cell.min.Y, cell.max.Y),
+        math.clamp(pos.Z, cell.min.Z, cell.max.Z)
+    )
+    return (c - pos).Magnitude
+end
+
+local function QueueCell(cell)
+    if not cell.queued then
+        cell.queued = true
+        WorkQueue[#WorkQueue + 1] = cell
+    end
+end
+
+--========== ẨN HIỆU ỨNG / SKILL ==========
+local function HideEffect(obj)
+    pcall(function()
+        if obj:IsA("ParticleEmitter") then
+            obj.Enabled = false
+            obj.Rate = 0
+            obj.Transparency = NumberSequence.new(1) -- chặn cả Emit()
+        elseif obj:IsA("Trail") or obj:IsA("Beam") then
+            obj.Enabled = false
+            obj.Transparency = NumberSequence.new(1)
+        elseif obj:IsA("Explosion") then
+            obj.Visible = false
+        elseif EFFECT_CLASSES[obj.ClassName] then
+            obj.Enabled = false
+        end
+    end)
+end
+
+local function IsEffect(obj)
+    return EFFECT_CLASSES[obj.ClassName] or obj:IsA("Explosion")
+end
+
+-- part KHÔNG anchored, không thuộc nhân vật/NPC và không phải của mình (skill, đạn, vật rơi...)
+local function IsLooseStuff(obj)
+    if not obj:IsA("BasePart") or obj.Anchored then return false end
+    if CharacterInfo(obj) then return false end
+    if MY_SKILL_VISIBLE and IsMine(obj) then return false end
+    return true
+end
+
+local function HideLoosePart(part)
+    part.LocalTransparencyModifier = 1
+    if part:IsA("MeshPart") then pcall(function() part.TextureID = "" end) end
+    for _, d in ipairs(part:GetChildren()) do
+        if d:IsA("Decal") or d:IsA("Texture") then d.Transparency = 1 end
+    end
+end
+
+--========== ĐĂNG KÝ PART MAP VÀO Ô LƯỚI ==========
+local function RegisterPart(part)
+    if not part.Parent or not part:IsA("BasePart") or part:IsA("Terrain") then return end
+    if not part.Anchored then return end
+    if CharacterInfo(part) then return end
+
+    local entry = {part = part, original = part.LocalTransparencyModifier}
+
+    if part.Size.Magnitude > SMALL_PART then
+        entry.visible = true
+        BigList[#BigList + 1] = entry
+        return
+    end
+
+    local p = part.Position
+    local cx = math.floor(p.X / CELL_SIZE)
+    local cy = math.floor(p.Y / CELL_SIZE)
+    local cz = math.floor(p.Z / CELL_SIZE)
+    local key = CellKey(cx, cy, cz)
+
+    local cell = Cells[key]
+    if not cell then
+        cell = {
+            min = Vector3.new(cx, cy, cz) * CELL_SIZE,
+            max = Vector3.new(cx + 1, cy + 1, cz + 1) * CELL_SIZE,
+            list = {}, visible = true, queued = false,
+        }
+        Cells[key] = cell
+        Visible[cell] = true
+    end
+
+    cell.list[#cell.list + 1] = entry
+    if not cell.visible then part.LocalTransparencyModifier = 1 end
+end
+
+local function ApplyCell(cell)
+    cell.queued = false
+    local show = cell.visible
+    local list = cell.list
+    for i = #list, 1, -1 do
+        local e = list[i]
+        if e.part.Parent then
+            e.part.LocalTransparencyModifier = show and e.original or 1
+        else
+            table.remove(list, i)
+        end
+    end
+end
+
+local function Scan(pos)
+    local r = math.ceil(SHOW_RADIUS / CELL_SIZE) + 1
+    local bx = math.floor(pos.X / CELL_SIZE)
+    local by = math.floor(pos.Y / CELL_SIZE)
+    local bz = math.floor(pos.Z / CELL_SIZE)
+
+    for x = bx - r, bx + r do
+        for y = by - r, by + r do
+            for z = bz - r, bz + r do
+                local cell = Cells[CellKey(x, y, z)]
+                if cell and not cell.visible and CellDistance(cell, pos) <= SHOW_RADIUS then
+                    cell.visible = true
+                    Visible[cell] = true
+                    QueueCell(cell)
+                end
+            end
+        end
+    end
+
+    for cell in pairs(Visible) do
+        if CellDistance(cell, pos) > HIDE_RADIUS then
+            cell.visible = false
+            Visible[cell] = nil
+            QueueCell(cell)
+        end
+    end
+end
+
+--========== XỬ LÝ VẬT THỂ MỚI / CÓ SẴN ==========
+local function Process(obj, isNew)
+    -- 1) Hiệu ứng (particle, trail, beam, đèn, lửa, khói...)
+    if IsEffect(obj) then
+        if MY_SKILL_VISIBLE and IsMine(obj) then return end
+        HideEffect(obj)
+        return
+    end
+
+    -- 2) GUI nổi (billboard/surface)
+    if obj:IsA("BillboardGui") or obj:IsA("SurfaceGui") then
+        if MY_SKILL_VISIBLE and IsMine(obj) then return end
+        obj.Enabled = false
+        return
+    end
+
+    -- 3) Âm thanh của người/vật khác
+    if MUTE_OTHERS and obj:IsA("Sound") then
+        if not (MY_SKILL_VISIBLE and IsMine(obj)) then obj.Volume = 0 end
+        return
+    end
+
+    -- 4) Part
+    if obj:IsA("BasePart") then
+        if obj.Anchored then
+            -- part map: đăng ký vào lưới (part mới chờ 1s để bỏ qua part skill ngắn hạn)
+            RegQueue[#RegQueue + 1] = {obj, isNew and (os.clock() + 1) or 0}
+        elseif IsLooseStuff(obj) then
+            -- skill/đạn/vật rơi không anchored
+            HideLoosePart(obj)
+        end
+        return
+    end
+
+    -- 5) Decal/Texture gắn trên vật không anchored của người khác
+    if (obj:IsA("Decal") or obj:IsA("Texture")) and isNew then
+        local parent = obj.Parent
+        if parent and IsLooseStuff(parent) then obj.Transparency = 1 end
+    end
+end
+
+for _, obj in ipairs(Workspace:GetDescendants()) do
+    Process(obj, false)
+end
+
+Workspace.DescendantAdded:Connect(function(obj)
+    Process(obj, true)
+end)
+
+-- Hiệu ứng trên nhân vật người chơi khác (kể cả khi đổi nhân vật/respawn)
+local function WatchPlayer(plr)
+    if plr == Player then return end
+    local function onChar(char)
+        for _, d in ipairs(char:GetDescendants()) do
+            if IsEffect(d) then HideEffect(d) end
+        end
+        char.DescendantAdded:Connect(function(d)
+            if IsEffect(d) then HideEffect(d) end
+        end)
+    end
+    if plr.Character then onChar(plr.Character) end
+    plr.CharacterAdded:Connect(onChar)
+end
+for _, plr in ipairs(Players:GetPlayers()) do WatchPlayer(plr) end
+Players.PlayerAdded:Connect(WatchPlayer)
+
+-- Thư mục hiệu ứng riêng (tên đoán, không có thì bỏ qua)
+for _, name in ipairs({"Effects", "Effect", "FX", "Skills", "Projectiles", "Debris"}) do
+    local f = Workspace:FindFirstChild(name)
+    if f then
+        local function hide(d)
+            if IsEffect(d) then HideEffect(d)
+            elseif d:IsA("BasePart") then d.LocalTransparencyModifier = 1 end
+        end
+        for _, d in ipairs(f:GetDescendants()) do hide(d) end
+        f.DescendantAdded:Connect(hide)
+    end
+end
+
+--========== NƯỚC ==========
+if HIDE_WATER then
+    Terrain.WaterTransparency = 1
+    Terrain.WaterWaveSize = 0
+    Terrain.WaterWaveSpeed = 0
+    Terrain.WaterReflectance = 0
+end
+
+--========== HƯ KHÔNG: BỎ BẦU TRỜI + HẬU KỲ ==========
+local function MakeVoid()
+    for _, v in ipairs(Lighting:GetChildren()) do
+        if v:IsA("Sky") and v.Name ~= "VoidSky" then v:Destroy() end
+        if v:IsA("Atmosphere") then v.Density = 0; v.Haze = 0; v.Glare = 0 end
+        if DISABLE_POST_FX and v:IsA("PostEffect") then v.Enabled = false end
+    end
+    if not Lighting:FindFirstChild("VoidSky") then
+        local sky = Instance.new("Sky")
+        sky.Name = "VoidSky"
+        sky.SkyboxBk, sky.SkyboxDn, sky.SkyboxFt = "", "", ""
+        sky.SkyboxLf, sky.SkyboxRt, sky.SkyboxUp = "", "", ""
+        sky.StarCount = 0
+        sky.CelestialBodiesShown = false
+        sky.Parent = Lighting
+    end
+end
+MakeVoid()
+Lighting.ChildAdded:Connect(function(c)
+    if c.Name ~= "VoidSky" and (c:IsA("Sky") or c:IsA("Atmosphere") or c:IsA("PostEffect")) then
+        task.defer(MakeVoid) -- game thêm lại thì ép lại
+    end
+end)
+
+if MAX_ZOOM then Player.CameraMaxZoomDistance = MAX_ZOOM end
+
+--========== SƯƠNG ĐỘNG (theo khoảng cách camera -> nhân vật) ==========
+RunService.RenderStepped:Connect(function()
+    local cam = Workspace.CurrentCamera
+    local char = Player.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not cam or not root then return end
+
+    local d = (cam.CFrame.Position - root.Position).Magnitude
+    Lighting.FogColor = Color3.new(0, 0, 0)
+    Lighting.FogStart = d + SHOW_RADIUS
+    Lighting.FogEnd = d + SHOW_RADIUS + FOG_SOFT
+end)
+
+--========== VẬT DI CHUYỂN Ở XA (tàu, thuyền, NPC) ==========
+task.spawn(function()
+    local hidden = setmetatable({}, {__mode = "k"}) -- [model] = {[part] = original}
+    while task.wait(FAR_CHECK) do
+        local char = Player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if root then
+            local pos = root.Position
+            for _, model in ipairs(Workspace:GetChildren()) do
+                if model:IsA("Model") and model ~= char
+                    and not Players:GetPlayerFromCharacter(model) then
+                    local ok, pivot = pcall(function() return model:GetPivot().Position end)
+                    if ok then
+                        local far = (pivot - pos).Magnitude > HIDE_RADIUS + 10
+                        if far and not hidden[model] then
+                            local rec = {}
+                            for _, d in ipairs(model:GetDescendants()) do
+                                if d:IsA("BasePart") and not d.Anchored then
+                                    rec[d] = d.LocalTransparencyModifier
+                                    d.LocalTransparencyModifier = 1
+                                end
+                            end
+                            hidden[model] = rec
+                        elseif not far and hidden[model] then
+                            for part, orig in pairs(hidden[model]) do
+                                if part.Parent then part.LocalTransparencyModifier = orig end
+                            end
+                            hidden[model] = nil
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+--========== VÒNG LẶP CHÍNH (chia việc theo frame) ==========
+local lastScanPos
+RunService.Heartbeat:Connect(function()
+    local start = os.clock()
+    local char = Player.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local pos = root.Position
+
+    if not lastScanPos or (pos - lastScanPos).Magnitude >= MOVE_THRESHOLD then
+        lastScanPos = pos
+        Scan(pos)
+    end
+
+    -- 1) Áp dụng ẩn/hiện ô
+    while WorkHead <= #WorkQueue and os.clock() - start < BUDGET do
+        ApplyCell(WorkQueue[WorkHead])
+        WorkQueue[WorkHead] = nil
+        WorkHead += 1
+    end
+    if WorkHead > #WorkQueue then WorkQueue, WorkHead = {}, 1 end
+
+    -- 2) Đăng ký part mới / part ban đầu
+    local now = os.clock()
+    while RegHead <= #RegQueue and os.clock() - start < BUDGET do
+        local item = RegQueue[RegHead]
+        if item[2] > now then break end
+        RegQueue[RegHead] = nil
+        RegHead += 1
+        RegisterPart(item[1])
+    end
+    if RegHead > #RegQueue then RegQueue, RegHead = {}, 1 end
+
+    -- 3) Part lớn: mỗi frame quét một ít
+    local n, checked = #BigList, 0
+    while n > 0 and checked < n and os.clock() - start < BUDGET do
+        if BigIndex > n then BigIndex = 1 end
+        local e = BigList[BigIndex]
+        if e.part.Parent then
+            local dist = SurfaceDistance(e.part, pos)
+            if e.visible and dist > HIDE_RADIUS then
+                e.visible = false
+                e.part.LocalTransparencyModifier = 1
+            elseif not e.visible and dist <= SHOW_RADIUS then
+                e.visible = true
+                e.part.LocalTransparencyModifier = e.original
+            end
+            BigIndex += 1
+        else
+            table.remove(BigList, BigIndex)
+            n -= 1
+        end
+        checked += 1
+    end
+end)
+
+print("MAP V11 (ALL-IN-ONE) | SHOW:", SHOW_RADIUS, "HIDE:", HIDE_RADIUS)
