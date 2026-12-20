@@ -165,7 +165,7 @@ if type(getgenv().Config) ~= "table" then
 		TurnOnV4 = true,
 		Observation = true,
 		["Select Sea"] = "Sea 2",
-		HopRegion = "singapore",
+		HopRegion = "United States",
 		["Bounty Find"] = "30000000",
 		HopServerLowPing = { Enabled = false, PingMs = 250 },
 		avoidPlayerV4 = {
