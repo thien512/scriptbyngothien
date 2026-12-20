@@ -169,7 +169,7 @@ if type(getgenv().Config) ~= "table" then
 		["Bounty Find"] = "30000000",
 		HopServerLowPing = { Enabled = false, PingMs = 250 },
 		avoidPlayerV4 = {
-			Enabled = true,
+			Enabled = false,
 			TransformRace = { [1] = "Skypiea", [2] = "Shark", [3] = "Cyborg", [4] = "Draco" },
 		},
 		avoidRace = { Enabled = false, Race = { [1] = "Shark" } },
