@@ -357,6 +357,7 @@ local function ScanAncientOne()
     local progress = nil
     local message = nil
     local trialDone = {}
+    local readyForTrial = false
     local roots = {
         (gethui and gethui()) or nil,
         CoreGui,
@@ -375,6 +376,11 @@ local function ScanAncientOne()
                     if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
                         local raw = tostring(obj.Text or "")
                         local low = CleanAncientText(raw)
+
+                        -- Game hiện "Ready For Trial" sau khi train xong.
+                        if string.find(low, "ready for trial", 1, true) then
+                            readyForTrial = true
+                        end
 
                         local n = string.match(low,
                             "upgrades%s*completed%s*:%s*(%d+)%s*/%s*3")
@@ -410,11 +416,11 @@ local function ScanAncientOne()
         end
     end
 
-    return progress, message, trialDone
+    return progress, message, trialDone, readyForTrial
 end
 
 local function UpdateAncientHUD()
-    local progress, message, trialDone = ScanAncientOne()
+    local progress, message, trialDone, readyForTrial = ScanAncientOne()
 
     if progress ~= nil then
         ancientLastProgress = progress
@@ -432,7 +438,10 @@ local function UpdateAncientHUD()
         ancientLastMessage = message
     end
 
-    if ancientLastMessage then
+    if readyForTrial then
+        ancientStatus.Text = "Ready For Trial — Đi úp V4!"
+        ancientStatus.TextColor3 = C.GREEN
+    elseif ancientLastMessage then
         local low = CleanAncientText(ancientLastMessage)
         if string.find(low, "can buy gear with", 1, true) then
             ancientStatus.Text = "Trạng thái: Đủ điều kiện mua Gear"
