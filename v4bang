@@ -1,0 +1,736 @@
+--========================================
+-- DANH SÁCH CÀY TỘC  (giao diện mới)
+-- Nút TỘC bên phải: bấm để mở / đóng
+-- Phím N: mở / đóng
+--========================================
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local TweenService = game:GetService("TweenService")
+local CoreGui = game:GetService("CoreGui")
+local Workspace = game:GetService("Workspace")
+local Player = Players.LocalPlayer
+
+--========== CONFIG ==========
+local STATUS_KEY = Enum.KeyCode.N
+
+local RACES = {
+    {id = "fish",   vi = "Cá",         keys = {"fish"}},
+    {id = "sky",    vi = "Thiên Thần", keys = {"sky", "angel"}},
+    {id = "cyborg", vi = "Máy",        keys = {"cyborg"}},
+    {id = "ghoul",  vi = "Quỷ",        keys = {"ghoul"}},
+    {id = "mink",   vi = "Thỏ",        keys = {"mink"}},
+    {id = "human",  vi = "Người",      keys = {"human"}},
+}
+
+local TARGETS = {"1 Gear", "2 Gear", "3 Gear", "Full Gear", "Full Gear 5 Train"}
+
+-- Frag tối thiểu cần cho MỖI tộc, theo thứ tự TARGETS ở trên
+local FRAG_REQ = {10000, 10000, 10000, 10000, 28000}
+-- Phí random tộc (tính 1 lần random cho mỗi tộc)
+local REROLL_COST = 10000
+
+-- Muốn tự đọc số gear từ game thì gán hàm này (trả về số 0-5). Để trống = bấm tay bằng nút +/-
+local GetGearAuto = nil
+
+--========== MÀU ==========
+local C = {
+    BG     = Color3.fromRGB(17, 18, 25),
+    CARD   = Color3.fromRGB(30, 32, 44),
+    LINE   = Color3.fromRGB(56, 59, 78),
+    TEXT   = Color3.fromRGB(240, 242, 250),
+    MUTED  = Color3.fromRGB(150, 156, 175),
+    ACCENT = Color3.fromRGB(255, 200, 60),
+    DARK   = Color3.fromRGB(22, 22, 28),
+    GREEN  = Color3.fromRGB(80, 220, 140),
+    RED    = Color3.fromRGB(255, 100, 115),
+    ORANGE = Color3.fromRGB(255, 165, 70),
+}
+
+--========== DỮ LIỆU + LƯU ==========
+local state = {selected = {}, target = 0, stage = {}, setup = false}
+local FILE = "RaceFarm_" .. tostring(Player.UserId) .. ".json"
+
+local function Save()
+    pcall(function()
+        if writefile then writefile(FILE, HttpService:JSONEncode(state)) end
+    end)
+end
+
+local function Load()
+    pcall(function()
+        if isfile and isfile(FILE) then
+            local d = HttpService:JSONDecode(readfile(FILE))
+            if type(d) == "table" then
+                state.selected = d.selected or {}
+                state.target = d.target or 0
+                state.stage = d.stage or {}
+                state.setup = d.setup == true
+            end
+        end
+    end)
+end
+Load()
+
+local function RaceById(id)
+    for _, r in ipairs(RACES) do if r.id == id then return r end end
+end
+
+local function CurrentRaceId()
+    local data = Player:FindFirstChild("Data")
+    local race = data and data:FindFirstChild("Race")
+    if not race then return nil end
+    local low = string.lower(tostring(race.Value))
+    for _, r in ipairs(RACES) do
+        for _, k in ipairs(r.keys) do
+            if string.find(low, k, 1, true) then return r.id end
+        end
+    end
+    return nil
+end
+
+-- Đọc số Frag hiện tại của nhân vật từ Data.Fragments
+local function CurrentFrag()
+    local data = Player:FindFirstChild("Data")
+    local fragments = data and data:FindFirstChild("Fragments")
+    if fragments and (fragments:IsA("IntValue") or fragments:IsA("NumberValue")) then
+        return math.max(0, math.floor(fragments.Value))
+    end
+    return nil
+end
+
+local function IsDone(id)
+    return state.target > 0 and (state.stage[id] or 0) >= state.target
+end
+
+local function StageName(n)
+    if n <= 0 then return "chưa cày" end
+    return TARGETS[n] or tostring(n)
+end
+
+-- 60000 -> "60,000"
+local function Fmt(n)
+    local s = tostring(math.floor(n))
+    local r = s:reverse():gsub("(%d%d%d)", "%1."):reverse()
+    return (r:gsub("^,", ""))
+end
+
+-- trả về: frag yêu cầu, frag random, tổng (cho n tộc)
+local function Estimate(targetIdx, n)
+    local req = (FRAG_REQ[targetIdx] or 0) * n
+    local reroll = REROLL_COST * n
+    return req, reroll, req + reroll
+end
+
+--========== HÀM GIAO DIỆN ==========
+local function New(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    o.Parent = parent
+    return o
+end
+
+local function Corner(inst, r)
+    return New("UICorner", {CornerRadius = UDim.new(0, r or 8)}, inst)
+end
+
+local function Stroke(inst, color, thickness, transparency)
+    return New("UIStroke", {
+        Color = color, Thickness = thickness or 1, Transparency = transparency or 0,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    }, inst)
+end
+
+local function Tween(o, t, props)
+    TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+end
+
+local function Hover(b)
+    b.MouseEnter:Connect(function() Tween(b, 0.1, {BackgroundTransparency = 0.2}) end)
+    b.MouseLeave:Connect(function() Tween(b, 0.1, {BackgroundTransparency = 0}) end)
+end
+
+--========== KHUNG CHÍNH ==========
+local root = (gethui and gethui()) or CoreGui
+for _, place in ipairs({root, CoreGui, Player:FindFirstChild("PlayerGui")}) do
+    if place then
+        local o = place:FindFirstChild("RaceFarm")
+        if o then o:Destroy() end
+    end
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "RaceFarm"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 998
+local okParent = pcall(function() gui.Parent = root end)
+if not okParent then gui.Parent = Player:WaitForChild("PlayerGui") end
+
+-- nút TỘC bên phải
+local toggleBtn = New("TextButton", {
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, -4, 0.5, 0),
+    Size = UDim2.new(0, 46, 0, 46),
+    BackgroundColor3 = C.ACCENT,
+    Text = "TỘC",
+    RichText = true,
+    TextColor3 = C.DARK,
+    Font = Enum.Font.GothamBlack,
+    TextSize = 13,
+    AutoButtonColor = false,
+}, gui)
+Corner(toggleBtn, 23)
+Stroke(toggleBtn, Color3.new(1, 1, 1), 2, 0.6)
+New("UIGradient", {
+    Color = ColorSequence.new(Color3.fromRGB(255, 218, 100), Color3.fromRGB(240, 170, 30)),
+    Rotation = 90,
+}, toggleBtn)
+Hover(toggleBtn)
+
+-- bảng
+local POS_SHOWN  = UDim2.new(1, -58, 0.5, -23)
+local POS_HIDDEN = UDim2.new(1, -40, 0.5, -23)
+
+local panel = New("Frame", {
+    AnchorPoint = Vector2.new(1, 0),
+    Position = POS_SHOWN,
+    Size = UDim2.new(0, 250, 0, 0),
+    AutomaticSize = Enum.AutomaticSize.Y,
+    BackgroundColor3 = C.BG,
+    BackgroundTransparency = 0.04,
+    Visible = false,
+}, gui)
+Corner(panel, 12)
+Stroke(panel, C.LINE, 1.5)
+New("UIPadding", {
+    PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+    PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+}, panel)
+New("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, panel)
+
+-- thông báo (viên thuốc) phía trên nút
+local banner = New("Frame", {
+    -- Đặt thông báo trạng thái ở góc trên bên trái (vị trí ô đỏ)
+    AnchorPoint = Vector2.new(0, 0),
+    Position = UDim2.new(0, 0, 0, 54),
+    Size = UDim2.new(0, 215, 0, 46),
+    BackgroundColor3 = C.BG,
+    BackgroundTransparency = 0.08,
+    Visible = false,
+}, gui)
+Corner(banner, 14)
+local bannerStroke = Stroke(banner, C.GREEN, 1.5)
+local bannerDot = New("Frame", {
+    AnchorPoint = Vector2.new(0, 0.5),
+    Position = UDim2.new(0, 14, 0.5, 0),
+    Size = UDim2.new(0, 11, 0, 11),
+    BackgroundColor3 = C.GREEN,
+}, banner)
+Corner(bannerDot, 4)
+local bannerText = New("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.new(0, 36, 0, 4),
+    Size = UDim2.new(1, -46, 1, -8),
+    Text = "",
+    TextColor3 = C.TEXT,
+    Font = Enum.Font.GothamBold,
+    TextSize = 16,
+    TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, banner)
+
+local function SetBanner(text, color)
+    bannerText.Text = text
+    bannerDot.BackgroundColor3 = color
+    bannerStroke.Color = color
+end
+
+-- Chỉ thu nhỏ bảng chính và nút TỘC; banner giữ kích thước cố định để dễ đọc trên cửa sổ Roblox nhỏ.
+local scales = {
+    New("UIScale", {}, panel),
+    New("UIScale", {}, toggleBtn),
+}
+local function ApplyScale()
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local s = math.clamp(cam.ViewportSize.Y / 650, 0.5, 1)
+    for _, u in ipairs(scales) do u.Scale = s end
+end
+ApplyScale()
+local camConn
+local function WatchCam()
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    if camConn then camConn:Disconnect() end
+    camConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(ApplyScale)
+    ApplyScale()
+end
+WatchCam()
+Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(WatchCam)
+
+--========== THÀNH PHẦN TRONG BẢNG ==========
+local order = 0
+local function Item(class, props)
+    order += 1
+    props.LayoutOrder = order
+    return New(class, props, panel)
+end
+
+local function Clear()
+    order = 0
+    for _, c in ipairs(panel:GetChildren()) do
+        if c:IsA("GuiObject") then c:Destroy() end
+    end
+end
+
+local mode = "none"
+local Refresh, SetOpen, BuildPick, BuildTarget, BuildStatus
+
+local function Header(title, sub)
+    local h = Item("Frame", {Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1})
+    local t = title
+    if sub then
+        t = title .. "   <font size=\"12\" color=\"rgb(150,156,175)\">" .. sub .. "</font>"
+    end
+    New("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, -34, 1, 0),
+        Text = t,
+        RichText = true,
+        TextColor3 = C.ACCENT,
+        Font = Enum.Font.GothamBlack,
+        TextSize = 16,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, h)
+    local close = New("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, 0, 0.5, 0),
+        Size = UDim2.new(0, 26, 0, 26),
+        BackgroundColor3 = C.CARD,
+        Text = "X",
+        TextColor3 = C.MUTED,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        AutoButtonColor = false,
+    }, h)
+    Corner(close, 13)
+    Hover(close)
+    close.MouseButton1Click:Connect(function() SetOpen(false) end)
+    Item("Frame", {Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.LINE, BorderSizePixel = 0})
+end
+
+local function Note(text, color, size, height)
+    return Item("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, height or ((size or 12) + 6)),
+        Text = text,
+        TextColor3 = color or C.MUTED,
+        Font = Enum.Font.Gotham,
+        TextSize = size or 12,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    })
+end
+
+local function Button(text, cb, primary)
+    local b = Item("TextButton", {
+        Size = UDim2.new(1, 0, 0, 36),
+        BackgroundColor3 = primary and C.ACCENT or C.CARD,
+        Text = text,
+        TextColor3 = primary and C.DARK or C.TEXT,
+        Font = Enum.Font.GothamBold,
+        TextSize = 14,
+        AutoButtonColor = false,
+    })
+    Corner(b, 9)
+    if not primary then Stroke(b, C.LINE, 1) end
+    Hover(b)
+    b.MouseButton1Click:Connect(function() cb(b) end)
+    return b
+end
+
+--========== BƯỚC 1: CHỌN TỘC ==========
+function BuildPick()
+    mode = "pick"
+    Clear()
+    Header("Chọn tộc cần cày", "1/2")
+
+    local temp = {}
+    for id, v in pairs(state.selected) do temp[id] = v end
+
+    local grid = Item("Frame", {Size = UDim2.new(1, 0, 0, 126), BackgroundTransparency = 1})
+    New("UIGridLayout", {
+        CellSize = UDim2.new(0.5, -3, 0, 36),
+        CellPadding = UDim2.new(0, 6, 0, 9),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, grid)
+
+    for i, r in ipairs(RACES) do
+        local chip = New("TextButton", {
+            LayoutOrder = i,
+            BackgroundColor3 = C.CARD,
+            Text = r.vi,
+            Font = Enum.Font.GothamBold,
+            TextSize = 14,
+            AutoButtonColor = false,
+        }, grid)
+        Corner(chip, 9)
+        local st = Stroke(chip, C.LINE, 1)
+        Hover(chip)
+        local function paint()
+            local on = temp[r.id]
+            chip.BackgroundColor3 = on and C.ACCENT or C.CARD
+            chip.TextColor3 = on and C.DARK or C.TEXT
+            st.Color = on and C.ACCENT or C.LINE
+        end
+        paint()
+        chip.MouseButton1Click:Connect(function()
+            temp[r.id] = (not temp[r.id]) or nil
+            paint()
+        end)
+    end
+
+    Note("Chạm để chọn hoặc bỏ chọn tộc")
+    local warn = Note("", C.RED)
+    Button("Tiếp  >", function()
+        if next(temp) == nil then
+            warn.Text = "Chọn ít nhất 1 tộc"
+            return
+        end
+        state.selected = temp
+        BuildTarget()
+    end, true)
+end
+
+--========== BƯỚC 2: CHỌN MỤC TIÊU ==========
+function BuildTarget()
+    mode = "target"
+    Clear()
+    Header("Cày tới đâu?", "2/2")
+
+    local tmp = state.target
+    local paints = {}
+    local nSel = 0
+    for _ in pairs(state.selected) do nSel += 1 end
+    local detail, UpdateDetail
+
+    for i, name in ipairs(TARGETS) do
+        local o = Item("TextButton", {
+            Size = UDim2.new(1, 0, 0, 36),
+            BackgroundColor3 = C.CARD,
+            Text = "",
+            AutoButtonColor = false,
+        })
+        Corner(o, 9)
+        local st = Stroke(o, C.LINE, 1)
+        Hover(o)
+
+        local ring = New("Frame", {
+            AnchorPoint = Vector2.new(0, 0.5),
+            Position = UDim2.new(0, 12, 0.5, 0),
+            Size = UDim2.new(0, 16, 0, 16),
+            BackgroundTransparency = 1,
+        }, o)
+        Corner(ring, 8)
+        local ringStroke = Stroke(ring, C.MUTED, 2)
+        local dot = New("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, 0, 0.5, 0),
+            Size = UDim2.new(0, 8, 0, 8),
+            BackgroundColor3 = C.ACCENT,
+        }, ring)
+        Corner(dot, 4)
+
+        local lbl = New("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 38, 0, 0),
+            Size = UDim2.new(1, -112, 1, 0),
+            Text = name,
+            TextColor3 = C.TEXT,
+            Font = Enum.Font.GothamBold,
+            TextSize = 13,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, o)
+        local costLbl = New("TextLabel", {
+            AnchorPoint = Vector2.new(1, 0),
+            BackgroundTransparency = 1,
+            Position = UDim2.new(1, -8, 0, 0),
+            Size = UDim2.new(0, 68, 1, 0),
+            Text = Fmt(select(3, Estimate(i, nSel))) .. " f",
+            TextColor3 = C.MUTED,
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Right,
+        }, o)
+
+        paints[i] = function()
+            local on = tmp == i
+            dot.Visible = on
+            ringStroke.Color = on and C.ACCENT or C.MUTED
+            st.Color = on and C.ACCENT or C.LINE
+            lbl.TextColor3 = on and C.ACCENT or C.TEXT
+            costLbl.TextColor3 = on and C.ACCENT or C.MUTED
+        end
+        o.MouseButton1Click:Connect(function()
+            tmp = i
+            for _, p in ipairs(paints) do p() end
+            if UpdateDetail then UpdateDetail() end
+        end)
+    end
+    for _, p in ipairs(paints) do p() end
+
+    detail = Item("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 34),
+        Text = "",
+        TextColor3 = C.MUTED,
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+    })
+    function UpdateDetail()
+        if tmp == 0 then
+            detail.Text = "Chọn mục tiêu để xem số frag dự tính (" .. nSel .. " tộc)"
+        else
+            local a, b, c = Estimate(tmp, nSel)
+            detail.Text = TARGETS[tmp] .. " x " .. nSel .. " tộc: " .. Fmt(a)
+                .. " + random " .. Fmt(b) .. " = " .. Fmt(c) .. " f"
+        end
+    end
+    UpdateDetail()
+
+    local warn = Note("", C.RED)
+    Button("Lưu", function()
+        if tmp == 0 then
+            warn.Text = "Chọn 1 mục tiêu"
+            return
+        end
+        state.target = tmp
+        state.setup = true
+        Save()
+        SetOpen(false)
+    end, true)
+    Button("<  Quay lại", function() BuildPick() end)
+end
+
+--========== BẢNG TIẾN ĐỘ ==========
+function BuildStatus()
+    mode = "status"
+    Clear()
+    Header("Tiến độ cày", TARGETS[state.target] or "")
+
+    local curId = CurrentRaceId()
+    local doneCount, total = 0, 0
+    local remain = {}
+
+    for _, r in ipairs(RACES) do
+        if state.selected[r.id] then
+            total += 1
+            local done = IsDone(r.id)
+            if done then doneCount += 1 else remain[#remain + 1] = r.vi end
+            local s = state.stage[r.id] or 0
+            local isCur = (r.id == curId)
+
+            local row = Item("Frame", {Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = C.CARD})
+            Corner(row, 9)
+            Stroke(row, isCur and C.ACCENT or C.LINE, isCur and 1.5 or 1)
+
+            local nameText = r.vi
+            if isCur then
+                nameText = nameText .. "   <font size=\"11\" color=\"rgb(255,200,60)\">đang dùng</font>"
+            end
+            New("TextLabel", {
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 10, 0, 5),
+                Size = UDim2.new(1, -80, 0, 18),
+                Text = nameText,
+                RichText = true,
+                TextColor3 = done and C.GREEN or C.TEXT,
+                Font = Enum.Font.GothamBold,
+                TextSize = 14,
+                TextXAlignment = Enum.TextXAlignment.Left,
+            }, row)
+            New("TextLabel", {
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 10, 0, 24),
+                Size = UDim2.new(1, -80, 0, 14),
+                Text = done and ("Xong: " .. TARGETS[state.target])
+                    or (StageName(s) .. "  /  " .. TARGETS[state.target]),
+                TextColor3 = done and C.GREEN or C.MUTED,
+                Font = Enum.Font.Gotham,
+                TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Left,
+            }, row)
+
+            local track = New("Frame", {
+                Position = UDim2.new(0, 10, 1, -11),
+                Size = UDim2.new(1, -20, 0, 5),
+                BackgroundColor3 = C.LINE,
+                BorderSizePixel = 0,
+            }, row)
+            Corner(track, 3)
+            local fill = New("Frame", {
+                Size = UDim2.new(0, 0, 1, 0),
+                BackgroundColor3 = done and C.GREEN or C.ACCENT,
+                BorderSizePixel = 0,
+            }, track)
+            Corner(fill, 3)
+            Tween(fill, 0.25, {Size = UDim2.new(math.clamp(s / state.target, 0, 1), 0, 1, 0)})
+
+            local function small(txt, xoff, delta, primary)
+                local b = New("TextButton", {
+                    Position = UDim2.new(1, xoff, 0, 7),
+                    Size = UDim2.new(0, 26, 0, 26),
+                    BackgroundColor3 = primary and C.ACCENT or C.LINE,
+                    Text = txt,
+                    TextColor3 = primary and C.DARK or C.TEXT,
+                    Font = Enum.Font.GothamBlack,
+                    TextSize = 16,
+                    AutoButtonColor = false,
+                }, row)
+                Corner(b, 13)
+                Hover(b)
+                b.MouseButton1Click:Connect(function()
+                    local v = (state.stage[r.id] or 0) + delta
+                    state.stage[r.id] = math.clamp(v, 0, state.target)
+                    Save()
+                    BuildStatus()
+                    Refresh()
+                end)
+            end
+            small("-", -62, -1, false)
+            small("+", -32, 1, true)
+        end
+    end
+
+    -- tổng tiến độ
+    Note("Tổng: " .. doneCount .. "/" .. total .. " tộc xong", C.TEXT, 13)
+    local totalTrack = Item("Frame", {Size = UDim2.new(1, 0, 0, 6), BackgroundColor3 = C.LINE, BorderSizePixel = 0})
+    Corner(totalTrack, 3)
+    local totalFill = New("Frame", {
+        Size = UDim2.new(0, 0, 1, 0),
+        BackgroundColor3 = (doneCount == total and total > 0) and C.GREEN or C.ACCENT,
+        BorderSizePixel = 0,
+    }, totalTrack)
+    Corner(totalFill, 3)
+    Tween(totalFill, 0.25, {Size = UDim2.new(total > 0 and doneCount / total or 0, 0, 1, 0)})
+
+    if #remain > 0 then
+        Note("Còn: " .. table.concat(remain, ", "))
+    end
+
+    -- Check Frag: Frag hiện có | số Frag còn thiếu cho các tộc chưa xong
+    local _, _, requiredFrag = Estimate(state.target, #remain)
+    local fragLabel = Note("", C.MUTED, 13, 22)
+    local function UpdateFragLabel()
+        if not fragLabel.Parent then return end
+        local currentFrag = CurrentFrag()
+        if currentFrag == nil then
+            fragLabel.Text = "Frag: Chưa đọc được dữ liệu"
+            fragLabel.TextColor3 = C.ORANGE
+            return
+        end
+        local missingFrag = math.max(0, requiredFrag - currentFrag)
+        fragLabel.Text = Fmt(currentFrag) .. "f  |  " .. Fmt(missingFrag) .. "f còn thiếu"
+        fragLabel.TextColor3 = missingFrag == 0 and C.GREEN or C.ACCENT
+    end
+    UpdateFragLabel()
+    task.spawn(function()
+        while fragLabel.Parent do
+            task.wait(1)
+            UpdateFragLabel()
+        end
+    end)
+
+    if #remain > 0 then
+        local a, b, c = Estimate(state.target, #remain)
+        Note("Tổng cần cho mục tiêu: " .. Fmt(c) .. "f  (" .. Fmt(a) .. " + random " .. Fmt(b) .. ")",
+            C.MUTED, 11, 30)
+    end
+    Button("Cài đặt lại", function() BuildPick() end)
+end
+
+--========== THÔNG BÁO + NHÃN NÚT ==========
+function Refresh()
+    -- nhãn trên nút
+    local total, done = 0, 0
+    for _, r in ipairs(RACES) do
+        if state.selected[r.id] then
+            total += 1
+            if IsDone(r.id) then done += 1 end
+        end
+    end
+    if state.setup and total > 0 then
+        toggleBtn.Text = "TỘC\n<font size=\"10\">" .. done .. "/" .. total .. "</font>"
+    else
+        toggleBtn.Text = "TỘC"
+    end
+
+    if not state.setup or panel.Visible then
+        banner.Visible = false
+        return
+    end
+
+    local cur = CurrentRaceId()
+    local curR = cur and RaceById(cur)
+    if total > 0 and done == total then
+        SetBanner("Đã cày xong tất cả tộc!", C.GREEN)
+    elseif not curR then
+        SetBanner("Chưa đọc được tộc hiện tại", C.ORANGE)
+    elseif not state.selected[cur] then
+        SetBanner(curR.vi .. ": không nằm trong danh sách. ĐỔI TỘC", C.ORANGE)
+    elseif IsDone(cur) then
+        SetBanner(curR.vi .. " đã xong. ĐỔI TỘC cày tiếp", C.RED)
+    else
+        SetBanner("Đang cày " .. curR.vi .. ": " .. StageName(state.stage[cur] or 0)
+            .. " / " .. TARGETS[state.target], C.GREEN)
+    end
+    banner.Visible = true
+end
+
+--========== MỞ / ĐÓNG ==========
+function SetOpen(v)
+    if v then
+        if not state.setup then BuildPick() else BuildStatus() end
+        panel.Position = POS_HIDDEN
+        panel.Visible = true
+        Tween(panel, 0.16, {Position = POS_SHOWN})
+    else
+        panel.Visible = false
+        mode = "none"
+    end
+    Refresh()
+end
+
+toggleBtn.MouseButton1Click:Connect(function() SetOpen(not panel.Visible) end)
+
+UserInputService.InputBegan:Connect(function(input)
+    if input.KeyCode == STATUS_KEY and not UserInputService:GetFocusedTextBox() then
+        SetOpen(not panel.Visible)
+    end
+end)
+
+task.spawn(function()
+    while task.wait(1) do
+        if GetGearAuto and state.setup then
+            local cur = CurrentRaceId()
+            if cur and state.selected[cur] then
+                local ok, v = pcall(GetGearAuto)
+                if ok and type(v) == "number" then
+                    v = math.clamp(math.floor(v), 0, state.target)
+                    if v > (state.stage[cur] or 0) then
+                        state.stage[cur] = v
+                        Save()
+                    end
+                end
+            end
+        end
+        Refresh()
+    end
+end)
+
+Refresh()
