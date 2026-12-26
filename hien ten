@@ -1,0 +1,70 @@
+local Players = game:GetService("Players")
+local localPlayer = Players.LocalPlayer
+while not localPlayer do
+    task.wait(0.1)
+    localPlayer = Players.LocalPlayer
+end
+
+-- Che 3 ký tự cuối của tên
+local rawName = tostring(localPlayer.Name)
+local masked = #rawName > 3 and (string.sub(rawName, 1, #rawName - 3) .. "***") or "***"
+
+-- 1. Sử dụng Drawing API (nếu executor của bạn hỗ trợ)
+if Drawing and Drawing.new then
+    if _G.MaskedTextDrawing then
+        pcall(function() _G.MaskedTextDrawing:Remove() end)
+    end
+
+    local text = Drawing.new("Text")
+    text.Text = masked
+    text.Size = 15 -- Kích thước nhỏ gọn
+    text.Center = false
+    text.Outline = true
+    text.OutlineColor = Color3.fromRGB(0, 0, 0)
+    text.Color = Color3.fromRGB(255, 240, 0) -- Màu vàng tươi nổi bật
+    text.Visible = true
+
+    local Camera = workspace.CurrentCamera
+    local function updatePos()
+        if Camera and Camera.ViewportSize then
+            -- Tính toán vị trí góc phải bên dưới chữ Players
+            local textLen = #masked * 8
+            text.Position = Vector2.new(Camera.ViewportSize.X - textLen - 15, 40)
+        end
+    end
+    updatePos()
+    Camera:GetPropertyChangedSignal("ViewportSize"):Connect(updatePos)
+    _G.MaskedTextDrawing = text
+
+-- 2. Phương án dự phòng dùng UI thông thường
+else
+    local CoreGui = game:GetService("CoreGui")
+    local target = (gethui and gethui()) or CoreGui
+    
+    if target:FindFirstChild("UsernameTagGui") then
+        target.UsernameTagGui:Destroy()
+    end
+
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "UsernameTagGui"
+    sg.DisplayOrder = 999999
+    sg.ResetOnSpawn = false
+    sg.Parent = target
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0, 150, 0, 20)
+    lbl.Position = UDim2.new(1, -160, 0, 38) -- Đặt ngay dưới Players
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.FredokaOne -- Font dày giúp chữ nhỏ vẫn rõ
+    lbl.TextSize = 14 -- Kích thước nhỏ gọn
+    lbl.TextColor3 = Color3.fromRGB(255, 240, 0) -- Màu vàng tươi
+    lbl.TextXAlignment = Enum.TextXAlignment.Right
+    lbl.Text = masked
+    lbl.Parent = sg
+
+    -- Tạo viền đen cực kỳ đậm nét
+    local st = Instance.new("UIStroke")
+    st.Thickness = 2.5 -- Viền dày 2.5 để nổi bật trên nền 3D
+    st.Color = Color3.fromRGB(0, 0, 0)
+    st.Parent = lbl
+end
