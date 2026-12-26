@@ -1,0 +1,52 @@
+-- Kiểm tra và xóa UI cũ nếu đã tồn tại trước đó
+if game:GetService("CoreGui"):FindFirstChild("ServerPlayerCountUI") then
+    game:GetService("CoreGui").ServerPlayerCountUI:Destroy()
+end
+
+-- Khởi tạo các Service
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+-- Tạo ScreenGui gắn trực tiếp vào CoreGui của Roblox
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "ServerPlayerCountUI"
+screenGui.ResetOnSpawn = false
+
+-- Đảm bảo tương thích trên các bản Executor khác nhau
+if syn and syn.protect_gui then
+    syn.protect_gui(screenGui)
+    screenGui.Parent = game:GetService("CoreGui")
+elseif gethui then
+    screenGui.Parent = gethui()
+else
+    screenGui.Parent = game:GetService("CoreGui")
+end
+
+-- Tạo TextLabel hiển thị
+local textLabel = Instance.new("TextLabel")
+textLabel.Name = "PlayerCountLabel"
+textLabel.Size = UDim2.new(0, 150, 0, 30)
+textLabel.Position = UDim2.new(1, -160, 0, 10) -- Góc phải trên cùng
+textLabel.BackgroundTransparency = 1
+textLabel.TextColor3 = Color3.fromRGB(255, 255, 0) -- Màu vàng rực
+textLabel.TextSize = 16
+textLabel.Font = Enum.Font.SourceSansBold
+textLabel.TextXAlignment = Enum.TextXAlignment.Right
+textLabel.TextYAlignment = Enum.TextYAlignment.Top
+textLabel.Parent = screenGui
+
+-- Thêm đường viền đen xung quanh chữ cho dễ nhìn
+local uiStroke = Instance.new("UIStroke")
+uiStroke.Color = Color3.fromRGB(0, 0, 0)
+uiStroke.Thickness = 1.5
+uiStroke.Parent = textLabel
+
+-- Vòng lặp cập nhật liên tục mỗi frame
+local lastUpdate = 0
+RunService.RenderStepped:Connect(function()
+    -- Cập nhật mỗi 0.5 giây để tối ưu hiệu năng
+    if tick() - lastUpdate >= 0.5 then
+        lastUpdate = tick()
+        textLabel.Text = "Players: " .. #Players:GetPlayers() .. "/" .. Players.MaxPlayers
+    end
+end)
