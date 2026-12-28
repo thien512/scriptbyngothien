@@ -1,7 +1,8 @@
 --========================================
--- DANH SÁCH CÀY TỘC  (giao diện mới)
--- Nút TỘC bên phải: bấm để mở / đóng
--- Phím N: mở / đóng
+-- DANH SÁCH CÀY TỘC  (bản gọn)
+-- Thanh nhỏ góc trên trái: tộc đang dùng / Ancient One / Frag
+-- Nút TỘC bên phải hoặc phím N: mở / đóng bảng cày tộc
+-- Phím H: ẩn / hiện thanh nhỏ
 --========================================
 
 local Players = game:GetService("Players")
@@ -14,6 +15,10 @@ local Player = Players.LocalPlayer
 
 --========== CONFIG ==========
 local STATUS_KEY = Enum.KeyCode.N
+local HUD_KEY    = Enum.KeyCode.H
+local HUD_POS    = UDim2.new(0, 6, 0, 54)   -- vị trí thanh nhỏ (đổi nếu bị che)
+local UI_SCALE   = 1.8    -- CỠ GIAO DIỆN: 1 = mặc định, 1.3 = to hơn, 0.8 = nhỏ hơn
+local ANCIENT_SCAN_EVERY = 2                -- giây giữa mỗi lần dò chữ Ancient One
 
 local RACES = {
     {id = "fish",   vi = "Cá",         keys = {"fish"}},
@@ -30,6 +35,8 @@ local TARGETS = {"1 Gear", "2 Gear", "3 Gear", "Full Gear", "Full Gear 5 Train"}
 local FRAG_REQ = {10000, 10000, 10000, 10000, 28000}
 -- Phí random tộc (tính 1 lần random cho mỗi tộc)
 local REROLL_COST = 10000
+-- Dấu ngăn cách hàng nghìn: "." cho 60.000 hoặc "," cho 60,000
+local THOUSAND_SEP = "."
 
 -- Muốn tự đọc số gear từ game thì gán hàm này (trả về số 0-5). Để trống = bấm tay bằng nút +/-
 local GetGearAuto = nil
@@ -90,12 +97,19 @@ local function CurrentRaceId()
     return nil
 end
 
--- Đọc số Frag hiện tại của nhân vật từ Data.Fragments
+-- Đọc số Frag: ưu tiên Data.Fragments, không có thì tìm giá trị số có tên chứa "frag"
 local function CurrentFrag()
     local data = Player:FindFirstChild("Data")
-    local fragments = data and data:FindFirstChild("Fragments")
-    if fragments and (fragments:IsA("IntValue") or fragments:IsA("NumberValue")) then
-        return math.max(0, math.floor(fragments.Value))
+    if not data then return nil end
+    local f = data:FindFirstChild("Fragments")
+    if f and (f:IsA("IntValue") or f:IsA("NumberValue")) then
+        return math.max(0, math.floor(f.Value))
+    end
+    for _, v in ipairs(data:GetChildren()) do
+        if string.find(string.lower(v.Name), "frag", 1, true)
+            and (v:IsA("IntValue") or v:IsA("NumberValue")) then
+            return math.max(0, math.floor(v.Value))
+        end
     end
     return nil
 end
@@ -109,11 +123,12 @@ local function StageName(n)
     return TARGETS[n] or tostring(n)
 end
 
--- 60000 -> "60,000"
+-- 60000 -> "60.000" (đã sửa lỗi dư dấu ở đầu số)
 local function Fmt(n)
     local s = tostring(math.floor(n))
-    local r = s:reverse():gsub("(%d%d%d)", "%1."):reverse()
-    return (r:gsub("^,", ""))
+    local r = s:reverse():gsub("(%d%d%d)", "%1" .. THOUSAND_SEP):reverse()
+    if r:sub(1, #THOUSAND_SEP) == THOUSAND_SEP then r = r:sub(#THOUSAND_SEP + 1) end
+    return r
 end
 
 -- trả về: frag yêu cầu, frag random, tổng (cho n tộc)
@@ -123,10 +138,20 @@ local function Estimate(targetIdx, n)
     return req, reroll, req + reroll
 end
 
+local function RemainInfo()
+    local done, total, remain = 0, 0, {}
+    for _, r in ipairs(RACES) do
+        if state.selected[r.id] then
+            total += 1
+            if IsDone(r.id) then done += 1 else remain[#remain + 1] = r.vi end
+        end
+    end
+    return done, total, remain
+end
+
 --========== HÀM GIAO DIỆN ==========
 local function New(class, props, parent)
     local o = Instance.new(class)
-    -- Màu chữ mặc định sáng, dễ đọc; giữ nguyên màu riêng nếu thành phần đã đặt.
     if (class == "TextLabel" or class == "TextButton" or class == "TextBox")
         and props.TextColor3 == nil then
         props.TextColor3 = C.TEXT
@@ -173,325 +198,87 @@ gui.DisplayOrder = 998
 local okParent = pcall(function() gui.Parent = root end)
 if not okParent then gui.Parent = Player:WaitForChild("PlayerGui") end
 
--- nút TỘC bên phải
+-- nút TỘC nhỏ bên phải
 local toggleBtn = New("TextButton", {
     AnchorPoint = Vector2.new(1, 0.5),
     Position = UDim2.new(1, -4, 0.5, 0),
-    Size = UDim2.new(0, 46, 0, 46),
+    Size = UDim2.new(0, 38, 0, 38),
     BackgroundColor3 = C.ACCENT,
     Text = "TỘC",
     RichText = true,
     TextColor3 = C.DARK,
     Font = Enum.Font.GothamBlack,
-    TextSize = 13,
+    TextSize = 11,
     AutoButtonColor = false,
 }, gui)
-Corner(toggleBtn, 23)
-Stroke(toggleBtn, Color3.new(1, 1, 1), 2, 0.6)
-New("UIGradient", {
-    Color = ColorSequence.new(Color3.fromRGB(255, 218, 100), Color3.fromRGB(240, 170, 30)),
-    Rotation = 90,
-}, toggleBtn)
+Corner(toggleBtn, 19)
+Stroke(toggleBtn, Color3.new(1, 1, 1), 1.5, 0.6)
 Hover(toggleBtn)
 
--- bảng
-local POS_SHOWN  = UDim2.new(1, -58, 0.5, -23)
-local POS_HIDDEN = UDim2.new(1, -40, 0.5, -23)
+-- bảng cày tộc
+local POS_SHOWN  = UDim2.new(1, -48, 0.5, -19)
+local POS_HIDDEN = UDim2.new(1, -32, 0.5, -19)
 
 local panel = New("Frame", {
     AnchorPoint = Vector2.new(1, 0),
     Position = POS_SHOWN,
-    Size = UDim2.new(0, 250, 0, 0),
+    Size = UDim2.new(0, 230, 0, 0),
     AutomaticSize = Enum.AutomaticSize.Y,
     BackgroundColor3 = C.BG,
     BackgroundTransparency = 0.04,
     Visible = false,
 }, gui)
-Corner(panel, 12)
+Corner(panel, 10)
 Stroke(panel, C.LINE, 1.5)
 New("UIPadding", {
-    PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
-    PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+    PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8),
+    PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8),
 }, panel)
-New("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, panel)
+New("UIListLayout", {Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder}, panel)
 
--- thông báo (viên thuốc) phía trên nút
-local banner = New("Frame", {
-    -- Đặt thông báo trạng thái ở góc trên bên trái (vị trí ô đỏ)
-    AnchorPoint = Vector2.new(0, 0),
-    Position = UDim2.new(0, 0, 0, 54),
-    Size = UDim2.new(0, 215, 0, 46),
+--========== THANH NHỎ (HUD) ==========
+local hud = New("Frame", {
+    Position = HUD_POS,
+    Size = UDim2.new(0, 190, 0, 0),
+    AutomaticSize = Enum.AutomaticSize.Y,
     BackgroundColor3 = C.BG,
-    BackgroundTransparency = 0.08,
-    Visible = false,
+    BackgroundTransparency = 0.18,
 }, gui)
-Corner(banner, 14)
-local bannerStroke = Stroke(banner, C.GREEN, 1.5)
-local bannerDot = New("Frame", {
-    AnchorPoint = Vector2.new(0, 0.5),
-    Position = UDim2.new(0, 14, 0.5, 0),
-    Size = UDim2.new(0, 11, 0, 11),
-    BackgroundColor3 = C.GREEN,
-}, banner)
-Corner(bannerDot, 4)
-local bannerText = New("TextLabel", {
-    BackgroundTransparency = 1,
-    Position = UDim2.new(0, 36, 0, 4),
-    Size = UDim2.new(1, -46, 1, -8),
-    Text = "",
-    TextColor3 = C.TEXT,
-    Font = Enum.Font.GothamBold,
-    TextSize = 16,
-    TextWrapped = true,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, banner)
+Corner(hud, 7)
+local hudStroke = Stroke(hud, C.LINE, 1.2)
+New("UIPadding", {
+    PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4),
+    PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7),
+}, hud)
+New("UIListLayout", {Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder}, hud)
 
-local function SetBanner(text, color)
-    bannerText.Text = text
-    bannerDot.BackgroundColor3 = color
-    bannerStroke.Color = color
+local function HudRow(order)
+    return New("TextLabel", {
+        LayoutOrder = order,
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 14),
+        Text = "",
+        TextColor3 = C.TEXT,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, hud)
 end
+local raceRow    = HudRow(1)
+local ancientRow = HudRow(2)
+local fragRow    = HudRow(3)
 
---========== ANCIENT ONE AUTO CHECK (HUD RIÊNG) ==========
--- Giữ nguyên giao diện cày tộc; HUD này chỉ đọc thông tin Ancient One đang hiển thị.
-local ancientHud = New("Frame", {
-    Name = "AncientOneHUD",
-    AnchorPoint = Vector2.new(0, 0),
-    Position = UDim2.new(0, 8, 0, 105),
-    Size = UDim2.new(0, 270, 0, 116),
-    BackgroundColor3 = C.BG,
-    BackgroundTransparency = 0.06,
-    Visible = true,
-}, gui)
-Corner(ancientHud, 10)
-local ancientHudStroke = Stroke(ancientHud, C.LINE, 1.2)
-
-local ancientTitle = New("TextLabel", {
-    BackgroundTransparency = 1,
-    Position = UDim2.new(0, 10, 0, 6),
-    Size = UDim2.new(1, -20, 0, 20),
-    Text = "ANCIENT ONE  |  AUTO CHECK",
-    TextColor3 = C.ACCENT,
-    Font = Enum.Font.GothamBlack,
-    TextSize = 12,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, ancientHud)
-
-local ancientProgress = New("TextLabel", {
-    BackgroundTransparency = 1,
-    Position = UDim2.new(0, 10, 0, 29),
-    Size = UDim2.new(1, -20, 0, 22),
-    Text = "Nâng cấp: Đang chờ dữ liệu...",
-    TextColor3 = C.TEXT,
-    Font = Enum.Font.GothamBold,
-    TextSize = 13,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, ancientHud)
-
-local ancientStatus = New("TextLabel", {
-    BackgroundTransparency = 1,
-    Position = UDim2.new(0, 10, 0, 51),
-    Size = UDim2.new(1, -20, 0, 20),
-    Text = "Train: Chưa đọc được trạng thái",
-    TextColor3 = C.MUTED,
-    Font = Enum.Font.Gotham,
-    TextSize = 11,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, ancientHud)
-
-local ancientFrag = New("TextLabel", {
-    BackgroundTransparency = 1,
-    Position = UDim2.new(0, 10, 0, 72),
-    Size = UDim2.new(1, -20, 0, 17),
-    Text = "Fragments: --",
-    TextColor3 = C.MUTED,
-    Font = Enum.Font.Gotham,
-    TextSize = 11,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, ancientHud)
-
-local ancientTrialInfo = New("TextLabel", {
-    BackgroundTransparency = 1,
-    Position = UDim2.new(0, 10, 0, 91),
-    Size = UDim2.new(1, -20, 0, 18),
-    Text = "Trial: T1 3p | T2 5p | T3 3-5 lần | T4 5-9 lần",
-    TextColor3 = C.MUTED,
-    Font = Enum.Font.Gotham,
-    TextSize = 9,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, ancientHud)
-
-local ancientToggle = New("TextButton", {
-    Name = "AncientOneToggle",
-    AnchorPoint = Vector2.new(0, 0),
-    Position = UDim2.new(0, 8, 0, 230),
-    Size = UDim2.new(0, 94, 0, 27),
-    BackgroundColor3 = C.CARD,
-    Text = "ANCIENT: ON",
-    TextColor3 = C.TEXT,
-    Font = Enum.Font.GothamBold,
-    TextSize = 10,
-    AutoButtonColor = false,
-}, gui)
-Corner(ancientToggle, 7)
-Stroke(ancientToggle, C.LINE, 1)
-ancientToggle.MouseButton1Click:Connect(function()
-    ancientHud.Visible = not ancientHud.Visible
-    ancientToggle.Text = ancientHud.Visible and "ANCIENT: ON" or "ANCIENT: OFF"
-end)
-
-local ancientLastProgress = nil
-local ancientLastMessage = nil
-local ancientTrialDone = {}
-local ancientLastScan = 0
-
-local function CleanAncientText(value)
-    local s = tostring(value or "")
-    s = s:gsub("<[^>]->", " ")
-    s = s:gsub("[%c\r\n\t]+", " ")
-    s = s:gsub("%s+", " ")
-    return string.lower(s)
-end
-
-local function ScanAncientOne()
-    local progress = nil
-    local message = nil
-    local trialDone = {}
-    local readyForTrial = false
-    local roots = {
-        (gethui and gethui()) or nil,
-        CoreGui,
-        Player:FindFirstChild("PlayerGui"),
-    }
-    local seen = {}
-
-    for _, rootGui in ipairs(roots) do
-        if rootGui and not seen[rootGui] then
-            seen[rootGui] = true
-            local ok, descendants = pcall(function()
-                return rootGui:GetDescendants()
-            end)
-            if ok then
-                for _, obj in ipairs(descendants) do
-                    if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
-                        local raw = tostring(obj.Text or "")
-                        local low = CleanAncientText(raw)
-
-                        -- Game hiện "Ready For Trial" sau khi train xong.
-                        if string.find(low, "ready for trial", 1, true) then
-                            readyForTrial = true
-                        end
-
-                        local n = string.match(low,
-                            "upgrades%s*completed%s*:%s*(%d+)%s*/%s*3")
-                        if not n then
-                            n = string.match(low,
-                                "upgrades%s*completed%s*(%d+)%s*/%s*3")
-                        end
-                        if n then
-                            progress = math.clamp(tonumber(n) or 0, 0, 3)
-                            message = raw
-                        end
-
-                        -- Chỉ đánh dấu Trial nếu giao diện thực sự ghi completed/done.
-                        for i = 1, 4 do
-                            local trialPattern = "trial%s*" .. i
-                            if string.find(low, trialPattern, 1, true)
-                                and (string.find(low, "completed", 1, true)
-                                    or string.find(low, "complete", 1, true)
-                                    or string.find(low, "finished", 1, true)
-                                    or string.find(low, "done", 1, true)) then
-                                trialDone[i] = true
-                            end
-                        end
-
-                        if string.find(low, "can buy gear with", 1, true) then
-                            message = raw
-                        elseif string.find(low, "need trains more", 1, true) then
-                            message = raw
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    return progress, message, trialDone, readyForTrial
-end
-
-local function UpdateAncientHUD()
-    local progress, message, trialDone, readyForTrial = ScanAncientOne()
-
-    if progress ~= nil then
-        ancientLastProgress = progress
-        ancientProgress.Text = "Nâng cấp Ancient One: " .. progress .. "/3"
-        ancientProgress.TextColor3 = progress >= 3 and C.GREEN or C.TEXT
-    elseif ancientLastProgress ~= nil then
-        ancientProgress.Text = "Nâng cấp Ancient One: " .. ancientLastProgress .. "/3 (lần đọc gần nhất)"
-        ancientProgress.TextColor3 = C.TEXT
-    else
-        ancientProgress.Text = "Nâng cấp Ancient One: Chưa đọc được"
-        ancientProgress.TextColor3 = C.ORANGE
-    end
-
-    if message then
-        ancientLastMessage = message
-    end
-
-    if readyForTrial then
-        ancientStatus.Text = "Ready For Trial — Đi úp V4!"
-        ancientStatus.TextColor3 = C.GREEN
-    elseif ancientLastMessage then
-        local low = CleanAncientText(ancientLastMessage)
-        if string.find(low, "can buy gear with", 1, true) then
-            ancientStatus.Text = "Trạng thái: Đủ điều kiện mua Gear"
-            ancientStatus.TextColor3 = C.GREEN
-        elseif string.find(low, "need trains more", 1, true) then
-            ancientStatus.Text = "Trạng thái: Need Trains More"
-            ancientStatus.TextColor3 = C.ORANGE
-        else
-            ancientStatus.Text = "Trạng thái: Đã đọc thông báo Ancient One"
-            ancientStatus.TextColor3 = C.MUTED
-        end
-    else
-        ancientStatus.Text = "Trạng thái: Chờ thông báo Ancient One"
-        ancientStatus.TextColor3 = C.MUTED
-    end
-
-    local frag = CurrentFrag()
-    ancientFrag.Text = "Fragments hiện tại: " .. (frag and Fmt(frag) or "Chưa đọc được")
-
-    local doneCount = 0
-    for i = 1, 4 do
-        if trialDone[i] then
-            ancientTrialDone[i] = true
-        end
-        if ancientTrialDone[i] then
-            doneCount += 1
-        end
-    end
-
-    if doneCount > 0 then
-        local list = {}
-        for i = 1, 4 do
-            list[#list + 1] = "T" .. i .. (ancientTrialDone[i] and "✓" or "·")
-        end
-        ancientTrialInfo.Text = "Trial: " .. table.concat(list, "  ") .. " (đọc từ UI game)"
-    else
-        ancientTrialInfo.Text = "Trial: Chưa có dữ liệu hoàn thành từ game"
-    end
-end
-
-
--- Chỉ thu nhỏ bảng chính và nút TỘC; banner giữ kích thước cố định để dễ đọc trên cửa sổ Roblox nhỏ.
+--========== CO GIÃN THEO CỬA SỔ ==========
 local scales = {
     New("UIScale", {}, panel),
     New("UIScale", {}, toggleBtn),
+    New("UIScale", {}, hud),
 }
 local function ApplyScale()
     local cam = Workspace.CurrentCamera
     if not cam then return end
-    local s = math.clamp(cam.ViewportSize.Y / 650, 0.5, 1)
+    local s = math.clamp(cam.ViewportSize.Y / 700, 0.55, 0.9) * UI_SCALE
     for _, u in ipairs(scales) do u.Scale = s end
 end
 ApplyScale()
@@ -505,6 +292,71 @@ local function WatchCam()
 end
 WatchCam()
 Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(WatchCam)
+
+--========== ĐỌC ANCIENT ONE TỪ CHỮ TRÊN MÀN HÌNH ==========
+-- Dò chữ kiểu "Ancient One: Upgrades completed: 2/3, Need Trains More".
+-- Chỉ đọc 3 thứ: số nâng cấp x/3, "Need Trains More", "Ready For Trial".
+local ancient = {progress = nil, status = nil}   -- status: "need" | "ready" | "buy" | nil
+
+local function CleanText(value)
+    local s = tostring(value or "")
+    s = s:gsub("<[^>]->", " ")
+    s = s:gsub("[%c\r\n\t]+", " ")
+    s = s:gsub("%s+", " ")
+    return string.lower(s)
+end
+
+local function ScanAncientOne()
+    local progress, status = nil, nil
+    local roots = {Player:FindFirstChild("PlayerGui"), CoreGui}
+    if gethui then
+        local ok, h = pcall(gethui)
+        if ok and h and h ~= Player:FindFirstChild("PlayerGui") and h ~= CoreGui then
+            roots[#roots + 1] = h
+        end
+    end
+
+    for _, rootGui in ipairs(roots) do
+        for _, child in ipairs(rootGui:GetChildren()) do
+            if child ~= gui and child.Name ~= "RobloxGui" then
+                local ok, descendants = pcall(function() return child:GetDescendants() end)
+                if ok then
+                    for _, obj in ipairs(descendants) do
+                        if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+                            local low = CleanText(obj.Text)
+                            if low ~= "" then
+                                if string.find(low, "ready for trial", 1, true) then
+                                    status = "ready"
+                                end
+                                local n = string.match(low, "upgrades%s*completed%s*:?%s*(%d+)%s*/%s*3")
+                                if n then
+                                    progress = math.clamp(tonumber(n) or 0, 0, 3)
+                                    if status ~= "ready" then
+                                        if string.find(low, "need trains more", 1, true) then
+                                            status = "need"
+                                        elseif string.find(low, "can buy gear", 1, true) then
+                                            status = "buy"
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return progress, status
+end
+
+local function UpdateAncient()
+    local progress, status = ScanAncientOne()
+    -- nếu lần này không thấy chữ thì giữ giá trị lần đọc trước
+    if progress ~= nil then ancient.progress = progress end
+    if status ~= nil then ancient.status = status end
+    -- "Ready For Trial" nghĩa là đã đủ 3/3 nâng cấp
+    if status == "ready" then ancient.progress = 3 end
+end
 
 --========== THÀNH PHẦN TRONG BẢNG ==========
 local order = 0
@@ -525,33 +377,33 @@ local mode = "none"
 local Refresh, SetOpen, BuildPick, BuildTarget, BuildStatus
 
 local function Header(title, sub)
-    local h = Item("Frame", {Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1})
+    local h = Item("Frame", {Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1})
     local t = title
     if sub then
         t = title .. "   <font size=\"12\" color=\"rgb(150,156,175)\">" .. sub .. "</font>"
     end
     New("TextLabel", {
         BackgroundTransparency = 1,
-        Size = UDim2.new(1, -34, 1, 0),
+        Size = UDim2.new(1, -32, 1, 0),
         Text = t,
         RichText = true,
         TextColor3 = C.ACCENT,
         Font = Enum.Font.GothamBlack,
-        TextSize = 16,
+        TextSize = 15,
         TextXAlignment = Enum.TextXAlignment.Left,
     }, h)
     local close = New("TextButton", {
         AnchorPoint = Vector2.new(1, 0.5),
         Position = UDim2.new(1, 0, 0.5, 0),
-        Size = UDim2.new(0, 26, 0, 26),
+        Size = UDim2.new(0, 24, 0, 24),
         BackgroundColor3 = C.CARD,
         Text = "X",
         TextColor3 = C.MUTED,
         Font = Enum.Font.GothamBold,
-        TextSize = 13,
+        TextSize = 12,
         AutoButtonColor = false,
     }, h)
-    Corner(close, 13)
+    Corner(close, 12)
     Hover(close)
     close.MouseButton1Click:Connect(function() SetOpen(false) end)
     Item("Frame", {Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.LINE, BorderSizePixel = 0})
@@ -572,7 +424,7 @@ end
 
 local function Button(text, cb, primary)
     local b = Item("TextButton", {
-        Size = UDim2.new(1, 0, 0, 36),
+        Size = UDim2.new(1, 0, 0, 34),
         BackgroundColor3 = primary and C.ACCENT or C.CARD,
         Text = text,
         TextColor3 = primary and C.DARK or C.TEXT,
@@ -596,9 +448,9 @@ function BuildPick()
     local temp = {}
     for id, v in pairs(state.selected) do temp[id] = v end
 
-    local grid = Item("Frame", {Size = UDim2.new(1, 0, 0, 126), BackgroundTransparency = 1})
+    local grid = Item("Frame", {Size = UDim2.new(1, 0, 0, 120), BackgroundTransparency = 1})
     New("UIGridLayout", {
-        CellSize = UDim2.new(0.5, -3, 0, 36),
+        CellSize = UDim2.new(0.5, -3, 0, 34),
         CellPadding = UDim2.new(0, 6, 0, 9),
         SortOrder = Enum.SortOrder.LayoutOrder,
     }, grid)
@@ -654,7 +506,7 @@ function BuildTarget()
 
     for i, name in ipairs(TARGETS) do
         local o = Item("TextButton", {
-            Size = UDim2.new(1, 0, 0, 36),
+            Size = UDim2.new(1, 0, 0, 34),
             BackgroundColor3 = C.CARD,
             Text = "",
             AutoButtonColor = false,
@@ -665,8 +517,8 @@ function BuildTarget()
 
         local ring = New("Frame", {
             AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.new(0, 12, 0.5, 0),
-            Size = UDim2.new(0, 16, 0, 16),
+            Position = UDim2.new(0, 10, 0.5, 0),
+            Size = UDim2.new(0, 15, 0, 15),
             BackgroundTransparency = 1,
         }, o)
         Corner(ring, 8)
@@ -674,15 +526,15 @@ function BuildTarget()
         local dot = New("Frame", {
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.new(0.5, 0, 0.5, 0),
-            Size = UDim2.new(0, 8, 0, 8),
+            Size = UDim2.new(0, 7, 0, 7),
             BackgroundColor3 = C.ACCENT,
         }, ring)
         Corner(dot, 4)
 
         local lbl = New("TextLabel", {
             BackgroundTransparency = 1,
-            Position = UDim2.new(0, 38, 0, 0),
-            Size = UDim2.new(1, -112, 1, 0),
+            Position = UDim2.new(0, 33, 0, 0),
+            Size = UDim2.new(1, -105, 1, 0),
             Text = name,
             TextColor3 = C.TEXT,
             Font = Enum.Font.GothamBold,
@@ -734,7 +586,7 @@ function BuildTarget()
         else
             local a, b, c = Estimate(tmp, nSel)
             detail.Text = TARGETS[tmp] .. " x " .. nSel .. " tộc: " .. Fmt(a)
-                .. " + random " .. Fmt(b) .. " = " .. Fmt(c) .. " f"
+                .. " + random " .. Fmt(b) .. " = " .. Fmt(c) .. "f"
         end
     end
     UpdateDetail()
@@ -760,18 +612,15 @@ function BuildStatus()
     Header("Tiến độ cày", TARGETS[state.target] or "")
 
     local curId = CurrentRaceId()
-    local doneCount, total = 0, 0
-    local remain = {}
+    local doneCount, total, remain = RemainInfo()
 
     for _, r in ipairs(RACES) do
         if state.selected[r.id] then
-            total += 1
             local done = IsDone(r.id)
-            if done then doneCount += 1 else remain[#remain + 1] = r.vi end
             local s = state.stage[r.id] or 0
             local isCur = (r.id == curId)
 
-            local row = Item("Frame", {Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = C.CARD})
+            local row = Item("Frame", {Size = UDim2.new(1, 0, 0, 48), BackgroundColor3 = C.CARD})
             Corner(row, 9)
             Stroke(row, isCur and C.ACCENT or C.LINE, isCur and 1.5 or 1)
 
@@ -781,7 +630,7 @@ function BuildStatus()
             end
             New("TextLabel", {
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 10, 0, 5),
+                Position = UDim2.new(0, 10, 0, 4),
                 Size = UDim2.new(1, -80, 0, 18),
                 Text = nameText,
                 RichText = true,
@@ -792,7 +641,7 @@ function BuildStatus()
             }, row)
             New("TextLabel", {
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 10, 0, 24),
+                Position = UDim2.new(0, 10, 0, 22),
                 Size = UDim2.new(1, -80, 0, 14),
                 Text = done and ("Xong: " .. TARGETS[state.target])
                     or (StageName(s) .. "  /  " .. TARGETS[state.target]),
@@ -803,7 +652,7 @@ function BuildStatus()
             }, row)
 
             local track = New("Frame", {
-                Position = UDim2.new(0, 10, 1, -11),
+                Position = UDim2.new(0, 10, 1, -10),
                 Size = UDim2.new(1, -20, 0, 5),
                 BackgroundColor3 = C.LINE,
                 BorderSizePixel = 0,
@@ -819,16 +668,16 @@ function BuildStatus()
 
             local function small(txt, xoff, delta, primary)
                 local b = New("TextButton", {
-                    Position = UDim2.new(1, xoff, 0, 7),
-                    Size = UDim2.new(0, 26, 0, 26),
+                    Position = UDim2.new(1, xoff, 0, 6),
+                    Size = UDim2.new(0, 24, 0, 24),
                     BackgroundColor3 = primary and C.ACCENT or C.LINE,
                     Text = txt,
                     TextColor3 = primary and C.DARK or C.TEXT,
                     Font = Enum.Font.GothamBlack,
-                    TextSize = 16,
+                    TextSize = 15,
                     AutoButtonColor = false,
                 }, row)
-                Corner(b, 13)
+                Corner(b, 12)
                 Hover(b)
                 b.MouseButton1Click:Connect(function()
                     local v = (state.stage[r.id] or 0) + delta
@@ -838,14 +687,14 @@ function BuildStatus()
                     Refresh()
                 end)
             end
-            small("-", -62, -1, false)
-            small("+", -32, 1, true)
+            small("-", -56, -1, false)
+            small("+", -29, 1, true)
         end
     end
 
     -- tổng tiến độ
     Note("Tổng: " .. doneCount .. "/" .. total .. " tộc xong", C.TEXT, 13)
-    local totalTrack = Item("Frame", {Size = UDim2.new(1, 0, 0, 6), BackgroundColor3 = C.LINE, BorderSizePixel = 0})
+    local totalTrack = Item("Frame", {Size = UDim2.new(1, 0, 0, 5), BackgroundColor3 = C.LINE, BorderSizePixel = 0})
     Corner(totalTrack, 3)
     local totalFill = New("Frame", {
         Size = UDim2.new(0, 0, 1, 0),
@@ -857,75 +706,82 @@ function BuildStatus()
 
     if #remain > 0 then
         Note("Còn: " .. table.concat(remain, ", "))
-    end
-
-    -- Check Frag: Frag hiện có | số Frag còn thiếu cho các tộc chưa xong
-    local _, _, requiredFrag = Estimate(state.target, #remain)
-    local fragLabel = Note("", C.MUTED, 13, 22)
-    local function UpdateFragLabel()
-        if not fragLabel.Parent then return end
-        local currentFrag = CurrentFrag()
-        if currentFrag == nil then
-            fragLabel.Text = "Frag: Chưa đọc được dữ liệu"
-            fragLabel.TextColor3 = C.ORANGE
-            return
-        end
-        local missingFrag = math.max(0, requiredFrag - currentFrag)
-        fragLabel.Text = Fmt(currentFrag) .. "f  |  " .. Fmt(missingFrag) .. "f còn thiếu"
-        fragLabel.TextColor3 = missingFrag == 0 and C.GREEN or C.ACCENT
-    end
-    UpdateFragLabel()
-    task.spawn(function()
-        while fragLabel.Parent do
-            task.wait(1)
-            UpdateFragLabel()
-        end
-    end)
-
-    if #remain > 0 then
         local a, b, c = Estimate(state.target, #remain)
-        Note("Tổng cần cho mục tiêu: " .. Fmt(c) .. "f  (" .. Fmt(a) .. " + random " .. Fmt(b) .. ")",
-            C.MUTED, 11, 30)
+        Note("Cần dự tính: " .. Fmt(c) .. "f  (" .. Fmt(a) .. " + random " .. Fmt(b) .. ")",
+            C.MUTED, 11, 28)
     end
     Button("Cài đặt lại", function() BuildPick() end)
 end
 
---========== THÔNG BÁO + NHÃN NÚT ==========
+--========== CẬP NHẬT THANH NHỎ + NHÃN NÚT ==========
 function Refresh()
+    local done, total, remain = RemainInfo()
+
     -- nhãn trên nút
-    local total, done = 0, 0
-    for _, r in ipairs(RACES) do
-        if state.selected[r.id] then
-            total += 1
-            if IsDone(r.id) then done += 1 end
-        end
-    end
     if state.setup and total > 0 then
-        toggleBtn.Text = "TỘC\n<font size=\"10\">" .. done .. "/" .. total .. "</font>"
+        toggleBtn.Text = "TỘC\n<font size=\"9\">" .. done .. "/" .. total .. "</font>"
     else
         toggleBtn.Text = "TỘC"
     end
 
-    if not state.setup or panel.Visible then
-        banner.Visible = false
-        return
-    end
-
+    -- dòng 1: tộc đang dùng + trạng thái cày
     local cur = CurrentRaceId()
     local curR = cur and RaceById(cur)
-    if total > 0 and done == total then
-        SetBanner("Đã cày xong tất cả tộc!", C.GREEN)
-    elseif not curR then
-        SetBanner("Chưa đọc được tộc hiện tại", C.ORANGE)
-    elseif not state.selected[cur] then
-        SetBanner(curR.vi .. ": không nằm trong danh sách. ĐỔI TỘC", C.ORANGE)
-    elseif IsDone(cur) then
-        SetBanner(curR.vi .. " đã xong. ĐỔI TỘC cày tiếp", C.RED)
-    else
-        SetBanner("Đang cày " .. curR.vi .. ": " .. StageName(state.stage[cur] or 0)
-            .. " / " .. TARGETS[state.target], C.GREEN)
+    local text, color = "Tộc: ?", C.ORANGE
+    if curR then
+        text, color = "Tộc: " .. curR.vi, C.TEXT
+        if state.setup then
+            if total > 0 and done == total then
+                text, color = text .. "  ·  XONG HẾT", C.GREEN
+            elseif not state.selected[cur] then
+                text, color = text .. "  ·  ĐỔI TỘC", C.ORANGE
+            elseif IsDone(cur) then
+                text, color = text .. "  ·  XONG, ĐỔI TỘC", C.RED
+            else
+                text = text .. "  ·  " .. StageName(state.stage[cur] or 0) .. "/" .. TARGETS[state.target]
+                color = C.GREEN
+            end
+        end
     end
-    banner.Visible = true
+    raceRow.Text = text
+    raceRow.TextColor3 = color
+    hudStroke.Color = (color == C.TEXT) and C.LINE or color
+
+    -- dòng 2: Ancient One
+    if ancient.progress == nil and ancient.status == "ready" then
+        ancientRow.Text = "Ancient: Sẵn sàng Trial - đi được rồi"
+        ancientRow.TextColor3 = C.GREEN
+    elseif ancient.progress == nil then
+        ancientRow.Text = "Ancient: chưa đọc được"
+        ancientRow.TextColor3 = C.MUTED
+    else
+        local t = "Ancient: " .. ancient.progress .. "/3"
+        local c = ancient.progress >= 3 and C.GREEN or C.TEXT
+        if ancient.status == "ready" then
+            t, c = t .. "  ·  Sẵn sàng Trial", C.GREEN
+        elseif ancient.status == "buy" then
+            t, c = t .. "  ·  Đủ mua Gear", C.GREEN
+        elseif ancient.status == "need" then
+            t, c = t .. "  ·  Cần train thêm", C.ORANGE
+        end
+        ancientRow.Text = t
+        ancientRow.TextColor3 = c
+    end
+
+    -- dòng 3: frag (có | thiếu so với mục tiêu)
+    local frag = CurrentFrag()
+    if frag == nil then
+        fragRow.Text = "Frag: chưa đọc được"
+        fragRow.TextColor3 = C.MUTED
+    elseif state.setup and #remain > 0 then
+        local _, _, need = Estimate(state.target, #remain)
+        local missing = math.max(0, need - frag)
+        fragRow.Text = Fmt(frag) .. "f  |  " .. (missing == 0 and "đủ frag" or ("thiếu " .. Fmt(missing) .. "f"))
+        fragRow.TextColor3 = missing == 0 and C.GREEN or C.ACCENT
+    else
+        fragRow.Text = "Frag: " .. Fmt(frag) .. "f"
+        fragRow.TextColor3 = C.MUTED
+    end
 end
 
 --========== MỞ / ĐÓNG ==========
@@ -945,21 +801,15 @@ end
 toggleBtn.MouseButton1Click:Connect(function() SetOpen(not panel.Visible) end)
 
 UserInputService.InputBegan:Connect(function(input)
-    if input.KeyCode == STATUS_KEY and not UserInputService:GetFocusedTextBox() then
-        if gui.Enabled == false then
-            -- Lần bấm sau khi ẩn: hiện lại toàn bộ UI và mở bảng.
-            gui.Enabled = true
-            SetOpen(true)
-        elseif panel.Visible then
-            -- Bấm lần nữa khi bảng đang mở: ẩn toàn bộ UI.
-            gui.Enabled = false
-        else
-            -- Bảng đang đóng: mở bảng.
-            SetOpen(true)
-        end
+    if UserInputService:GetFocusedTextBox() then return end
+    if input.KeyCode == STATUS_KEY then
+        SetOpen(not panel.Visible)          -- 1 lần N = mở, lần nữa = tắt
+    elseif input.KeyCode == HUD_KEY then
+        hud.Visible = not hud.Visible       -- H = ẩn / hiện thanh nhỏ
     end
 end)
 
+local lastScan = 0
 task.spawn(function()
     while task.wait(1) do
         if GetGearAuto and state.setup then
@@ -975,13 +825,13 @@ task.spawn(function()
                 end
             end
         end
-        if os.clock() - ancientLastScan >= 1 then
-            ancientLastScan = os.clock()
-            pcall(UpdateAncientHUD)
+        if os.clock() - lastScan >= ANCIENT_SCAN_EVERY then
+            lastScan = os.clock()
+            pcall(UpdateAncient)
         end
-        Refresh()
+        pcall(Refresh)
     end
 end)
 
-pcall(UpdateAncientHUD)
+pcall(UpdateAncient)
 Refresh()
