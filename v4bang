@@ -1,6 +1,6 @@
 --========================================
--- DANH SÁCH CÀY TỘC  (bản gọn)
--- Thanh nhỏ góc trên trái: tộc đang dùng / Ancient One / Frag
+-- DANH SÁCH CÀY TỘC  (v4: ổn định + thêm tính năng)
+-- Thanh nhỏ: tộc đang dùng / Ancient One / Frag  (KÉO ĐƯỢC, nhớ vị trí)
 -- Nút TỘC bên phải hoặc phím N: mở / đóng bảng cày tộc
 -- Phím H: ẩn / hiện thanh nhỏ
 --========================================
@@ -9,16 +9,33 @@ local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
 local TweenService = game:GetService("TweenService")
+local StarterGui = game:GetService("StarterGui")
 local CoreGui = game:GetService("CoreGui")
 local Workspace = game:GetService("Workspace")
 local Player = Players.LocalPlayer
 
+--========== CHỐNG CHẠY CHỒNG ==========
+-- Chạy lại script nhiều lần: bản cũ tự dừng và dọn sạch, không bị chạy 2 vòng lặp
+local env = (getgenv and getgenv()) or _G
+if env.RaceFarmCleanup then pcall(env.RaceFarmCleanup) end
+env.RaceFarmRun = (env.RaceFarmRun or 0) + 1
+local RUN_ID = env.RaceFarmRun
+local function Alive() return env.RaceFarmRun == RUN_ID end
+local conns = {}
+local function Track(c) conns[#conns + 1] = c return c end
+
 --========== CONFIG ==========
 local STATUS_KEY = Enum.KeyCode.N
 local HUD_KEY    = Enum.KeyCode.H
-local HUD_POS    = UDim2.new(0, 6, 0, 54)   -- vị trí thanh nhỏ (đổi nếu bị che)
+local BTN_POS    = UDim2.new(0, 216, 0, 4)  -- nút TỘC: góc trên, ngay cạnh ô vàng
+local BTN_SCALE  = 1      -- cỡ riêng của nút TỘC (không phụ thuộc UI_SCALE): 0.8 nhỏ, 1 vừa, 1.3 to
+local HUD_POS    = UDim2.new(0, 216 + math.floor(38 * BTN_SCALE) + 6, 0, 4)  -- thanh nhỏ nằm ngay bên phải nút TỘC (kéo để đổi, sẽ được nhớ)
+local HUD_SCALE  = 0.75   -- CỠ RIÊNG của thanh nhỏ (không phụ thuộc UI_SCALE): 0.6 = rất nhỏ, 0.75 = nhỏ, 1 = vừa
 local UI_SCALE   = 1.8    -- CỠ GIAO DIỆN: 1 = mặc định, 1.3 = to hơn, 0.8 = nhỏ hơn
-local ANCIENT_SCAN_EVERY = 2                -- giây giữa mỗi lần dò chữ Ancient One
+local ANCIENT_SCAN_EVERY = 2                -- giây giữa mỗi lần đọc chữ Ancient One
+
+local NOTIFY      = true   -- hiện thông báo trong game khi có sự kiện (Ready For Trial, xong tộc, đủ frag)
+local WEBHOOK_URL = ""     -- dán link Discord webhook để nhận báo ra điện thoại; để trống = tắt
 
 local RACES = {
     {id = "fish",   vi = "Cá",         keys = {"fish"}},
@@ -56,7 +73,7 @@ local C = {
 }
 
 --========== DỮ LIỆU + LƯU ==========
-local state = {selected = {}, target = 0, stage = {}, setup = false}
+local state = {selected = {}, target = 0, stage = {}, setup = false, rerolls = 0, lastRace = nil, hud = nil}
 local FILE = "RaceFarm_" .. tostring(Player.UserId) .. ".json"
 
 local function Save()
@@ -70,15 +87,46 @@ local function Load()
         if isfile and isfile(FILE) then
             local d = HttpService:JSONDecode(readfile(FILE))
             if type(d) == "table" then
-                state.selected = d.selected or {}
-                state.target = d.target or 0
-                state.stage = d.stage or {}
+                state.selected = type(d.selected) == "table" and d.selected or {}
+                state.target = tonumber(d.target) or 0
+                state.stage = type(d.stage) == "table" and d.stage or {}
                 state.setup = d.setup == true
+                state.rerolls = tonumber(d.rerolls) or 0
+                state.lastRace = d.lastRace
+                state.hud = d.hud
             end
         end
     end)
 end
+
+-- Làm sạch dữ liệu đã lưu: file hỏng hoặc sửa tay cũng không làm script lỗi
+local function Sanitize()
+    local sel = {}
+    for _, r in ipairs(RACES) do
+        if state.selected[r.id] then sel[r.id] = true end
+    end
+    state.selected = sel
+
+    state.target = math.floor(tonumber(state.target) or 0)
+    if state.target < 0 or state.target > #TARGETS then state.target = 0 end
+
+    local st = {}
+    for _, r in ipairs(RACES) do
+        local v = tonumber(state.stage[r.id]) or 0
+        st[r.id] = math.clamp(math.floor(v), 0, #TARGETS)
+    end
+    state.stage = st
+
+    if state.target == 0 or next(state.selected) == nil then state.setup = false end
+    state.rerolls = math.max(0, math.floor(tonumber(state.rerolls) or 0))
+    if type(state.lastRace) ~= "string" then state.lastRace = nil end
+    if type(state.hud) ~= "table" or type(state.hud.x) ~= "number" or type(state.hud.y) ~= "number" then
+        state.hud = nil
+    end
+end
+
 Load()
+Sanitize()
 
 local function RaceById(id)
     for _, r in ipairs(RACES) do if r.id == id then return r end end
@@ -123,7 +171,7 @@ local function StageName(n)
     return TARGETS[n] or tostring(n)
 end
 
--- 60000 -> "60.000" (đã sửa lỗi dư dấu ở đầu số)
+-- 60000 -> "60.000"
 local function Fmt(n)
     local s = tostring(math.floor(n))
     local r = s:reverse():gsub("(%d%d%d)", "%1" .. THOUSAND_SEP):reverse()
@@ -198,10 +246,16 @@ gui.DisplayOrder = 998
 local okParent = pcall(function() gui.Parent = root end)
 if not okParent then gui.Parent = Player:WaitForChild("PlayerGui") end
 
+-- lần chạy sau sẽ gọi hàm này để dọn bản cũ
+env.RaceFarmCleanup = function()
+    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    pcall(function() gui:Destroy() end)
+end
+
 -- nút TỘC nhỏ bên phải
 local toggleBtn = New("TextButton", {
-    AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, -4, 0.5, 0),
+    AnchorPoint = Vector2.new(0, 0),
+    Position = BTN_POS,
     Size = UDim2.new(0, 38, 0, 38),
     BackgroundColor3 = C.ACCENT,
     Text = "TỘC",
@@ -216,11 +270,12 @@ Stroke(toggleBtn, Color3.new(1, 1, 1), 1.5, 0.6)
 Hover(toggleBtn)
 
 -- bảng cày tộc
-local POS_SHOWN  = UDim2.new(1, -48, 0.5, -19)
-local POS_HIDDEN = UDim2.new(1, -32, 0.5, -19)
+local PANEL_Y = BTN_POS.Y.Offset + math.floor(38 * BTN_SCALE) + 8
+local POS_SHOWN  = UDim2.new(BTN_POS.X.Scale, BTN_POS.X.Offset, 0, PANEL_Y)
+local POS_HIDDEN = UDim2.new(BTN_POS.X.Scale, BTN_POS.X.Offset, 0, PANEL_Y - 12)
 
 local panel = New("Frame", {
-    AnchorPoint = Vector2.new(1, 0),
+    AnchorPoint = Vector2.new(0, 0),
     Position = POS_SHOWN,
     Size = UDim2.new(0, 230, 0, 0),
     AutomaticSize = Enum.AutomaticSize.Y,
@@ -238,11 +293,12 @@ New("UIListLayout", {Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.Layout
 
 --========== THANH NHỎ (HUD) ==========
 local hud = New("Frame", {
-    Position = HUD_POS,
+    Position = state.hud and UDim2.new(0, state.hud.x, 0, state.hud.y) or HUD_POS,
     Size = UDim2.new(0, 190, 0, 0),
     AutomaticSize = Enum.AutomaticSize.Y,
     BackgroundColor3 = C.BG,
     BackgroundTransparency = 0.18,
+    Active = true,
 }, gui)
 Corner(hud, 7)
 local hudStroke = Stroke(hud, C.LINE, 1.2)
@@ -268,6 +324,42 @@ end
 local raceRow    = HudRow(1)
 local ancientRow = HudRow(2)
 local fragRow    = HudRow(3)
+local timeRow    = HudRow(4)
+
+-- kéo thanh nhỏ để đổi chỗ (nhớ vị trí cho lần sau)
+do
+    local dragging, dragOff = false, Vector2.zero
+    local function isPointer(input)
+        return input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch
+    end
+    Track(hud.InputBegan:Connect(function(input)
+        if isPointer(input) then
+            dragging = true
+            local m = UserInputService:GetMouseLocation()
+            dragOff = Vector2.new(m.X - hud.AbsolutePosition.X, m.Y - hud.AbsolutePosition.Y)
+        end
+    end))
+    Track(UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local cam = Workspace.CurrentCamera
+            if not cam then return end
+            local m = UserInputService:GetMouseLocation()
+            local vp = cam.ViewportSize
+            local x = math.clamp(m.X - dragOff.X, 0, math.max(0, vp.X - 60))
+            local y = math.clamp(m.Y - dragOff.Y, 0, math.max(0, vp.Y - 30))
+            hud.Position = UDim2.new(0, x, 0, y)
+        end
+    end))
+    Track(UserInputService.InputEnded:Connect(function(input)
+        if dragging and isPointer(input) then
+            dragging = false
+            state.hud = {x = hud.Position.X.Offset, y = hud.Position.Y.Offset}
+            Save()
+        end
+    end))
+end
 
 --========== CO GIÃN THEO CỬA SỔ ==========
 local scales = {
@@ -275,11 +367,19 @@ local scales = {
     New("UIScale", {}, toggleBtn),
     New("UIScale", {}, hud),
 }
+-- Bảng cày tộc tự thu nhỏ thêm nếu cao hơn cửa sổ (không bị tràn mép)
 local function ApplyScale()
     local cam = Workspace.CurrentCamera
     if not cam then return end
     local s = math.clamp(cam.ViewportSize.Y / 700, 0.55, 0.9) * UI_SCALE
-    for _, u in ipairs(scales) do u.Scale = s end
+    scales[2].Scale = BTN_SCALE
+    scales[3].Scale = HUD_SCALE
+    local ps = s
+    if panel.Visible and panel.AbsoluteSize.Y > 0 then
+        local baseH = panel.AbsoluteSize.Y / math.max(scales[1].Scale, 0.01)
+        ps = math.min(s, (cam.ViewportSize.Y - PANEL_Y - 12) / baseH)
+    end
+    scales[1].Scale = math.max(ps, 0.35)
 end
 ApplyScale()
 local camConn
@@ -287,16 +387,19 @@ local function WatchCam()
     local cam = Workspace.CurrentCamera
     if not cam then return end
     if camConn then camConn:Disconnect() end
-    camConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(ApplyScale)
+    camConn = Track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(ApplyScale))
     ApplyScale()
 end
 WatchCam()
-Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(WatchCam)
+Track(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(WatchCam))
 
 --========== ĐỌC ANCIENT ONE TỪ CHỮ TRÊN MÀN HÌNH ==========
 -- Dò chữ kiểu "Ancient One: Upgrades completed: 2/3, Need Trains More".
 -- Chỉ đọc 3 thứ: số nâng cấp x/3, "Need Trains More", "Ready For Trial".
-local ancient = {progress = nil, status = nil}   -- status: "need" | "ready" | "buy" | nil
+-- Cách làm nhẹ: nhớ đúng nhãn chữ đã tìm thấy và chỉ đọc lại nhãn đó mỗi lần.
+-- Quét toàn bộ GUI chỉ khi chưa thấy (mỗi 5 giây) hoặc để làm mới (mỗi 10 giây).
+local ancient = {progress = nil, status = nil, seen = 0}   -- status: "need" | "ready" | "buy" | nil
+local ancientObj, lastFullScan = nil, 0
 
 local function CleanText(value)
     local s = tostring(value or "")
@@ -306,8 +409,25 @@ local function CleanText(value)
     return string.lower(s)
 end
 
-local function ScanAncientOne()
-    local progress, status = nil, nil
+local function ParseAncient(low)
+    local progress, status
+    if string.find(low, "ready for trial", 1, true) then status = "ready" end
+    local n = string.match(low, "upgrades%s*completed%s*:?%s*(%d+)%s*/%s*3")
+    if n then
+        progress = math.clamp(tonumber(n) or 0, 0, 3)
+        if status ~= "ready" then
+            if string.find(low, "need trains more", 1, true) then
+                status = "need"
+            elseif string.find(low, "can buy gear", 1, true) then
+                status = "buy"
+            end
+        end
+    end
+    return progress, status
+end
+
+local function FullScan()
+    local fp, fs, fobj
     local roots = {Player:FindFirstChild("PlayerGui"), CoreGui}
     if gethui then
         local ok, h = pcall(gethui)
@@ -315,7 +435,6 @@ local function ScanAncientOne()
             roots[#roots + 1] = h
         end
     end
-
     for _, rootGui in ipairs(roots) do
         for _, child in ipairs(rootGui:GetChildren()) do
             if child ~= gui and child.Name ~= "RobloxGui" then
@@ -325,20 +444,14 @@ local function ScanAncientOne()
                         if obj:IsA("TextLabel") or obj:IsA("TextButton") then
                             local low = CleanText(obj.Text)
                             if low ~= "" then
-                                if string.find(low, "ready for trial", 1, true) then
-                                    status = "ready"
+                                local p, s = ParseAncient(low)
+                                if p then fp = p end
+                                if s == "ready" then
+                                    fs = "ready"
+                                elseif s and fs ~= "ready" then
+                                    fs = s
                                 end
-                                local n = string.match(low, "upgrades%s*completed%s*:?%s*(%d+)%s*/%s*3")
-                                if n then
-                                    progress = math.clamp(tonumber(n) or 0, 0, 3)
-                                    if status ~= "ready" then
-                                        if string.find(low, "need trains more", 1, true) then
-                                            status = "need"
-                                        elseif string.find(low, "can buy gear", 1, true) then
-                                            status = "buy"
-                                        end
-                                    end
-                                end
+                                if (p or s) and (fobj == nil or s == "ready") then fobj = obj end
                             end
                         end
                     end
@@ -346,16 +459,103 @@ local function ScanAncientOne()
             end
         end
     end
-    return progress, status
+    return fp, fs, fobj
 end
 
 local function UpdateAncient()
-    local progress, status = ScanAncientOne()
+    local p, s
+    if ancientObj and ancientObj.Parent then
+        p, s = ParseAncient(CleanText(ancientObj.Text))
+        if not p and not s then ancientObj = nil end
+    else
+        ancientObj = nil
+    end
+
+    local due = os.clock() - lastFullScan >= (ancientObj and 10 or 5)
+    if due then
+        lastFullScan = os.clock()
+        local fp, fs, fobj = FullScan()
+        if fobj then ancientObj = fobj end
+        p, s = fp, fs
+    end
+
     -- nếu lần này không thấy chữ thì giữ giá trị lần đọc trước
-    if progress ~= nil then ancient.progress = progress end
-    if status ~= nil then ancient.status = status end
-    -- "Ready For Trial" nghĩa là đã đủ 3/3 nâng cấp
-    if status == "ready" then ancient.progress = 3 end
+    if p then ancient.progress = p end
+    if s then ancient.status = s end
+    if s == "ready" then ancient.progress = 3 end   -- "Ready For Trial" = đã đủ 3/3
+    if p or s then ancient.seen = os.clock() end
+end
+
+--========== THÔNG BÁO (trong game + Discord webhook) ==========
+local lastNotify = {}
+local function Notify(key, title, text)
+    if lastNotify[key] == text then return end   -- mỗi sự kiện chỉ báo 1 lần
+    lastNotify[key] = text
+    if NOTIFY then
+        pcall(function()
+            StarterGui:SetCore("SendNotification", {Title = title, Text = text, Duration = 8})
+        end)
+    end
+    if WEBHOOK_URL ~= "" then
+        local req = request or http_request or (syn and syn.request)
+        if req then
+            task.spawn(function()
+                pcall(function()
+                    req({
+                        Url = WEBHOOK_URL,
+                        Method = "POST",
+                        Headers = {["Content-Type"] = "application/json"},
+                        Body = HttpService:JSONEncode({
+                            content = "**" .. Player.Name .. "**  |  " .. title .. ": " .. text,
+                        }),
+                    })
+                end)
+            end)
+        end
+    end
+end
+
+local function CheckEvents()
+    -- Ancient One sẵn sàng Trial
+    if ancient.status == "ready" then
+        Notify("ancient", "Ancient One", "Sẵn sàng Trial - đi được rồi")
+    else
+        lastNotify.ancient = nil
+    end
+
+    -- tộc hiện tại đã cày xong
+    local cur = CurrentRaceId()
+    if state.setup and cur and state.selected[cur] and IsDone(cur) then
+        local r = RaceById(cur)
+        Notify("race", "Cày tộc", r.vi .. " đã xong - ĐỔI TỘC")
+    else
+        lastNotify.race = nil
+    end
+
+    -- đủ frag cho mục tiêu
+    local frag = CurrentFrag()
+    local _, _, remain = RemainInfo()
+    if state.setup and frag and #remain > 0 then
+        local _, _, need = Estimate(state.target, #remain)
+        if frag >= need then
+            Notify("frag", "Frag", "Đủ frag cho mục tiêu (" .. Fmt(need) .. "f)")
+        else
+            lastNotify.frag = nil
+        end
+    else
+        lastNotify.frag = nil
+    end
+end
+
+--========== ĐẾM SỐ LẦN RANDOM TỘC ==========
+local function TrackRace()
+    local cur = CurrentRaceId()
+    if not cur then return end
+    if state.lastRace ~= cur then
+        if state.lastRace ~= nil then state.rerolls += 1 end
+        state.lastRace = cur
+        Save()
+    end
 end
 
 --========== THÀNH PHẦN TRONG BẢNG ==========
@@ -374,7 +574,12 @@ local function Clear()
 end
 
 local mode = "none"
+local statusSig = ""
 local Refresh, SetOpen, BuildPick, BuildTarget, BuildStatus
+
+local function StatusSig()
+    return tostring(CurrentRaceId()) .. "|" .. tostring(state.rerolls)
+end
 
 local function Header(title, sub)
     local h = Item("Frame", {Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1})
@@ -599,6 +804,7 @@ function BuildTarget()
         end
         state.target = tmp
         state.setup = true
+        Sanitize()
         Save()
         SetOpen(false)
     end, true)
@@ -608,6 +814,7 @@ end
 --========== BẢNG TIẾN ĐỘ ==========
 function BuildStatus()
     mode = "status"
+    statusSig = StatusSig()
     Clear()
     Header("Tiến độ cày", TARGETS[state.target] or "")
 
@@ -710,7 +917,59 @@ function BuildStatus()
         Note("Cần dự tính: " .. Fmt(c) .. "f  (" .. Fmt(a) .. " + random " .. Fmt(b) .. ")",
             C.MUTED, 11, 28)
     end
+
+    -- số lần đã random tộc (tự đếm khi bạn đổi tộc)
+    Note("Đã random: " .. state.rerolls .. " lần  (~" .. Fmt(state.rerolls * REROLL_COST) .. "f)", C.MUTED, 11)
+
     Button("Cài đặt lại", function() BuildPick() end)
+
+    local armed = false
+    Button("Reset tiến độ", function(b)
+        if not armed then
+            armed = true
+            b.Text = "Bấm lại để xác nhận"
+            task.delay(3, function()
+                if b.Parent then
+                    armed = false
+                    b.Text = "Reset tiến độ"
+                end
+            end)
+        else
+            state.stage = {}
+            state.rerolls = 0
+            Sanitize()
+            Save()
+            BuildStatus()
+            Refresh()
+        end
+    end)
+end
+
+--========== THỜI GIAN TRONG SERVER ==========
+-- time() của Roblox đếm từ lúc bạn vào server này, nên dù chạy script trễ vẫn đúng.
+-- Đổi server (JobId khác) thì tự về 0s và đếm lại.
+local jobId = game.JobId
+local serverStart = 0
+
+local function ServerSeconds()
+    if game.JobId ~= jobId then
+        jobId = game.JobId
+        serverStart = time()
+    end
+    return math.max(0, time() - serverStart)
+end
+
+local function FmtTime(sec)
+    sec = math.floor(sec)
+    local h = sec // 3600
+    local m = (sec % 3600) // 60
+    local s = sec % 60
+    if h > 0 then
+        return string.format("%dh %02dm %02ds", h, m, s)
+    elseif m > 0 then
+        return string.format("%dm %02ds", m, s)
+    end
+    return s .. "s"
 end
 
 --========== CẬP NHẬT THANH NHỎ + NHÃN NÚT ==========
@@ -744,12 +1003,14 @@ function Refresh()
         end
     end
     raceRow.Text = text
-    raceRow.TextColor3 = color
+    raceRow.TextColor3 = C.ACCENT   -- chữ tộc luôn vàng; viền thanh nhỏ vẫn đổi màu theo trạng thái
     hudStroke.Color = (color == C.TEXT) and C.LINE or color
 
-    -- dòng 2: Ancient One
+    -- dòng 2: Ancient One (thêm "(cũ)" nếu quá 3 phút không đọc lại được)
+    local stale = ancient.seen > 0 and (os.clock() - ancient.seen) > 180
+    local suffix = stale and "  (cũ)" or ""
     if ancient.progress == nil and ancient.status == "ready" then
-        ancientRow.Text = "Ancient: Sẵn sàng Trial - đi được rồi"
+        ancientRow.Text = "Ancient: Sẵn sàng Trial - đi được rồi" .. suffix
         ancientRow.TextColor3 = C.GREEN
     elseif ancient.progress == nil then
         ancientRow.Text = "Ancient: chưa đọc được"
@@ -764,24 +1025,26 @@ function Refresh()
         elseif ancient.status == "need" then
             t, c = t .. "  ·  Cần train thêm", C.ORANGE
         end
-        ancientRow.Text = t
+        ancientRow.Text = t .. suffix
         ancientRow.TextColor3 = c
     end
 
     -- dòng 3: frag (có | thiếu so với mục tiêu)
     local frag = CurrentFrag()
+    fragRow.TextColor3 = C.ACCENT   -- frag luôn màu vàng
     if frag == nil then
         fragRow.Text = "Frag: chưa đọc được"
-        fragRow.TextColor3 = C.MUTED
     elseif state.setup and #remain > 0 then
         local _, _, need = Estimate(state.target, #remain)
         local missing = math.max(0, need - frag)
         fragRow.Text = Fmt(frag) .. "f  |  " .. (missing == 0 and "đủ frag" or ("thiếu " .. Fmt(missing) .. "f"))
-        fragRow.TextColor3 = missing == 0 and C.GREEN or C.ACCENT
     else
         fragRow.Text = "Frag: " .. Fmt(frag) .. "f"
-        fragRow.TextColor3 = C.MUTED
     end
+
+    -- dòng 4: thời gian trong server
+    timeRow.Text = "Server: " .. FmtTime(ServerSeconds())
+    timeRow.TextColor3 = C.TEXT
 end
 
 --========== MỞ / ĐÓNG ==========
@@ -791,47 +1054,62 @@ function SetOpen(v)
         panel.Position = POS_HIDDEN
         panel.Visible = true
         Tween(panel, 0.16, {Position = POS_SHOWN})
+        task.defer(ApplyScale)
     else
         panel.Visible = false
         mode = "none"
+        ApplyScale()
     end
     Refresh()
 end
 
 toggleBtn.MouseButton1Click:Connect(function() SetOpen(not panel.Visible) end)
 
-UserInputService.InputBegan:Connect(function(input)
+Track(UserInputService.InputBegan:Connect(function(input)
     if UserInputService:GetFocusedTextBox() then return end
     if input.KeyCode == STATUS_KEY then
         SetOpen(not panel.Visible)          -- 1 lần N = mở, lần nữa = tắt
     elseif input.KeyCode == HUD_KEY then
         hud.Visible = not hud.Visible       -- H = ẩn / hiện thanh nhỏ
     end
-end)
+end))
 
+--========== VÒNG LẶP CHÍNH ==========
 local lastScan = 0
 task.spawn(function()
-    while task.wait(1) do
-        if GetGearAuto and state.setup then
-            local cur = CurrentRaceId()
-            if cur and state.selected[cur] then
-                local ok, v = pcall(GetGearAuto)
-                if ok and type(v) == "number" then
-                    v = math.clamp(math.floor(v), 0, state.target)
-                    if v > (state.stage[cur] or 0) then
-                        state.stage[cur] = v
-                        Save()
+    while task.wait(1) and Alive() do
+        pcall(function()
+            if GetGearAuto and state.setup then
+                local cur = CurrentRaceId()
+                if cur and state.selected[cur] then
+                    local ok, v = pcall(GetGearAuto)
+                    if ok and type(v) == "number" then
+                        v = math.clamp(math.floor(v), 0, state.target)
+                        if v > (state.stage[cur] or 0) then
+                            state.stage[cur] = v
+                            Save()
+                        end
                     end
                 end
             end
-        end
+        end)
+        pcall(TrackRace)
         if os.clock() - lastScan >= ANCIENT_SCAN_EVERY then
             lastScan = os.clock()
             pcall(UpdateAncient)
         end
+        pcall(CheckEvents)
         pcall(Refresh)
+        if panel.Visible then
+            pcall(ApplyScale)
+            -- bảng tiến độ đang mở thì tự làm mới khi đổi tộc hoặc tăng số lần random
+            if mode == "status" and StatusSig() ~= statusSig then
+                pcall(BuildStatus)
+            end
+        end
     end
 end)
 
 pcall(UpdateAncient)
+pcall(TrackRace)
 Refresh()
